@@ -5,6 +5,11 @@ further back, and writes only entries OLDER than the oldest record VictoriaLogs 
 holds for each instance, so nothing is written twice. It is safe to stop and run again:
 it resumes from the new oldest record.
 
+Why `offset` paging: AdGuard's `older_than` cursor only reaches about the newest 10,000
+entries, but `offset` reaches the whole retained log. New queries arriving while this runs
+shift offsets, so every page is filtered against a "frontier" (the oldest entry already
+sent) and overlapping entries are skipped.
+
 Run it where the collector's settings are available (same environment variables):
 
   python tools/backfill_adguard.py
@@ -20,13 +25,25 @@ import json
 import os
 import sys
 import time
+from datetime import datetime
 
 import requests
 
 from netlog_collector.adguard import PAGE, AdGuardSource
 from netlog_collector.config import from_env
-from netlog_collector.entry import FetchResult
+from netlog_collector.entry import _RFC3339, FetchResult
 from netlog_collector.sink import SinkError, VLogsSink, chunks
+
+
+def to_ns(value):
+    """RFC 3339 timestamp to integer nanoseconds (AdGuard stamps entries to the nanosecond)."""
+    m = _RFC3339.match(str(value).strip())
+    if not m:
+        raise ValueError(f"not an RFC 3339 timestamp: {value!r}")
+    base, frac, tz = m.groups()
+    tz = "+00:00" if tz in (None, "Z") else tz
+    seconds = int(datetime.fromisoformat(f"{base}{tz}").timestamp())
+    return seconds * 10**9 + int((frac or ".0")[1:10].ljust(9, "0"))
 
 
 def oldest_ingested(vlogs_url, instance):
@@ -40,19 +57,45 @@ def oldest_ingested(vlogs_url, instance):
     return None
 
 
-def get_page(source, older_than, retries=4):
+def get_page(source, offset, limit, retries=4):
     for attempt in range(retries):
         try:
             resp = source.session.get(f"{source.inst.url}/control/querylog",
-                                      params={"limit": PAGE, "older_than": older_than},
-                                      auth=(source.inst.user, source.inst.password), timeout=120)
+                                      params={"limit": limit, "offset": offset},
+                                      auth=(source.inst.user, source.inst.password), timeout=180)
             if resp.status_code == 200:
-                return resp.json()
+                return resp.json().get("data") or []
             print(f"  HTTP {resp.status_code} from AdGuard (try {attempt + 1}/{retries})", flush=True)
         except (requests.RequestException, ValueError) as exc:
             print(f"  {type(exc).__name__} (try {attempt + 1}/{retries})", flush=True)
         time.sleep(2 ** attempt)
     raise SystemExit("AdGuard did not answer; run again to resume")
+
+
+def time_at(source, offset):
+    """Nanosecond timestamp of the entry at this offset, or None past the end of the log."""
+    data = get_page(source, offset, 1)
+    return to_ns(data[0]["time"]) if data else None
+
+
+def first_offset_older_than(source, frontier_ns):
+    """Smallest offset whose entry is older than the frontier (entries are newest first)."""
+    def older(off):
+        t = time_at(source, off)
+        return t is None or t < frontier_ns
+
+    if older(0):
+        return 0
+    lo, hi = 0, 1024                      # lo is known not older; find hi that is
+    while not older(hi):
+        lo, hi = hi, hi * 2
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if older(mid):
+            hi = mid
+        else:
+            lo = mid
+    return hi
 
 
 def backfill_instance(cfg, inst, sink, days, dry, max_pages, pause):
@@ -61,26 +104,35 @@ def backfill_instance(cfg, inst, sink, days, dry, max_pages, pause):
     if not start:
         print(f"{inst.name}: nothing ingested yet, so there is no boundary; let the collector run first.", flush=True)
         return 0
-    cutoff_ms = int((time.time() - days * 86400) * 1000)
-    print(f"{inst.name}: copying entries older than {start}, back {days} days"
-          f"{' (DRY RUN: nothing is sent)' if dry else ''}", flush=True)
-    older_than, sent, pages, oldest_seen = start, 0, 0, start
+    cutoff_ns = int((time.time() - days * 86400) * 10**9)
+    # VictoriaLogs holds times to the millisecond: treat everything from that millisecond on as already stored.
+    frontier = (to_ns(start) // 10**6) * 10**6
+    offset = first_offset_older_than(source, frontier)
+    print(f"{inst.name}: stored history begins at {start}; copying older entries from offset {offset}, "
+          f"back {days} days{' (DRY RUN: nothing is sent)' if dry else ''}", flush=True)
+    sent, pages, oldest_seen = 0, 0, start
     while pages < max_pages:
-        payload = get_page(source, older_than)
-        data = payload.get("data") or []
+        data = get_page(source, offset, PAGE)
         if not data:
             print(f"{inst.name}: reached the end of AdGuard's history", flush=True)
             break
         result, records, reached_cutoff = FetchResult(), [], False
-        for raw in data:
-            ts, entry = source._parse(raw, result)
-            if ts is None:
+        for raw in data:                                           # newest first
+            try:
+                t = to_ns(raw["time"])
+            except (KeyError, ValueError):
+                result.drop("bad_entry")
                 continue
-            if ts < cutoff_ms:
+            if t >= frontier:
+                continue                                           # already sent or already stored (offset shifted)
+            if t < cutoff_ns:
                 reached_cutoff = True
                 continue
+            ts, entry = source._parse(raw, result)
             if entry is not None:
                 records.append(entry.record)
+            frontier = min(frontier, t)                            # strictly older than everything sent so far
+            oldest_seen = raw["time"]
         if not dry:
             for part in chunks(records):
                 try:
@@ -89,18 +141,18 @@ def backfill_instance(cfg, inst, sink, days, dry, max_pages, pause):
                     raise SystemExit(f"{inst.name}: {exc}; run again to resume")
         sent += len(records)
         pages += 1
-        oldest = payload.get("oldest")
-        if oldest:
-            oldest_seen = oldest
+        offset += len(data)
         if pages % 10 == 0:
             print(f"{inst.name}: {pages} pages, {sent} entries, now at {oldest_seen}", flush=True)
-        if reached_cutoff or not oldest or oldest == older_than:
-            print(f"{inst.name}: reached the {days}-day limit" if reached_cutoff else f"{inst.name}: no further pages",
-                  flush=True)
+        if reached_cutoff:
+            print(f"{inst.name}: reached the {days}-day limit", flush=True)
             break
-        older_than = oldest
+        if len(data) < PAGE:
+            print(f"{inst.name}: reached the end of AdGuard's history", flush=True)
+            break
         time.sleep(pause)
-    print(f"{inst.name}: DONE, {sent} entries {'counted' if dry else 'sent'} in {pages} pages, oldest {oldest_seen}", flush=True)
+    print(f"{inst.name}: DONE, {sent} entries {'counted' if dry else 'sent'} in {pages} pages, oldest {oldest_seen}",
+          flush=True)
     return sent
 
 

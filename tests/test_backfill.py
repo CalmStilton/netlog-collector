@@ -24,7 +24,7 @@ def serve(handler):
     return server
 
 
-def run(entries, boundary, **extra_env):
+def run(entries, boundary, arriving=0, **extra_env):
     """entries: newest-first list of AdGuard entries. boundary: _time the fake VictoriaLogs reports as oldest."""
     sent, vl_queries = [], []
 
@@ -43,12 +43,22 @@ def run(entries, boundary, **extra_env):
         def log_message(self, *a):
             pass
 
+    served = {"n": 0}
+
     class AGH(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802
             q = parse_qs(urlparse(self.path).query)
-            older = q.get("older_than", [None])[0]
+            offset = int(q.get("offset", ["0"])[0])
             limit = int(q.get("limit", ["500"])[0])
-            pool = [e for e in entries if older is None or e["time"] < older][:limit]
+            if "older_than" in q:                       # the real AdGuard only reaches ~10,000 entries this way
+                pool = []
+            else:
+                if arriving and served["n"] and served["n"] % 3 == 0:     # new queries land between requests
+                    for _ in range(arriving):
+                        entries.insert(0, agh_entry(time=iso(NOW + timedelta(seconds=len(entries))),
+                                                    domain=f"new{len(entries)}.test."))
+                served["n"] += 1
+                pool = entries[offset:offset + limit]
             body = json.dumps({"data": pool, "oldest": pool[-1]["time"] if pool else ""}).encode()
             self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
             self.wfile.write(body)
@@ -81,6 +91,7 @@ def test_copies_only_entries_older_than_the_boundary():
     assert sorted(r["domain"] for r in sent) == sorted(f"d{d}.test" for d in range(5, 11))     # strictly older
     assert all(r["_time"] < boundary.replace("Z", ".000Z") for r in sent)
     assert 'instance:"main"' in queries[0] and "sort by (_time)" in queries[0]
+    assert "from offset 5" in out.stdout                                    # found the boundary by searching offsets
     assert "ALL DONE: 6 entries sent" in out.stdout
 
 
@@ -113,3 +124,12 @@ def test_redaction_settings_are_applied():
     entries = [agh_entry(time=iso(NOW - timedelta(days=5)), client="10.0.0.5", domain="secret.test.")]
     out, sent, _ = run(entries, iso(NOW - timedelta(days=1)), ADGUARD_REDACT_DOMAINS_FOR="10.0.0.0/24")
     assert sent and sent[0]["domain"] == "[redacted]" and "secret" not in json.dumps(sent)
+
+
+def test_new_queries_arriving_mid_run_cause_no_duplicates_and_no_loss():
+    entries = [agh_entry(time=iso(NOW - timedelta(minutes=m)), domain=f"m{m}.test.") for m in range(2, 2300)]
+    out, sent, _ = run(entries, iso(NOW - timedelta(minutes=1)), arriving=7)
+    assert out.returncode == 0, out.stderr
+    domains = [r["domain"] for r in sent if r["domain"].startswith("m")]
+    assert len(domains) == len(set(domains)) == 2298                      # every old entry exactly once
+    assert not [r for r in sent if r["domain"].startswith("new")]           # new entries are the collector's job
