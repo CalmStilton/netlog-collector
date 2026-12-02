@@ -1,0 +1,194 @@
+# netlog-collector: design
+
+## 1. Purpose
+
+Copy two log sources into VictoriaLogs, as JSON lines, without changing either
+source:
+
+1. **AdGuard Home query logs**, from one or more instances.
+2. **UniFi Network system log** (`system-log` API), including threat alerts.
+
+Output goes to VictoriaLogs' JSON-lines ingest. Grafana (with the
+VictoriaLogs data source) does the searching and graphing; that is out of scope
+here.
+
+Non-goals: parsing packet or flow data, running as a syslog server, storing
+anything itself beyond a small state file, any write to AdGuard or UniFi.
+
+## 2. How it runs
+
+One process, Python 3.12, one thread per configured source. Each source loop:
+
+1. wait `POLL_INTERVAL` seconds;
+2. fetch everything newer than the last position it saved;
+3. normalise entries into flat JSON records;
+4. send them to VictoriaLogs in batches;
+5. **only after VictoriaLogs accepts a batch**, save the new position.
+
+A failed fetch or send leaves the position unchanged, so the next poll retries
+the same range. Duplicates are possible after a failure and are removed by the
+dedup rule in section 6.
+
+## 3. Sources
+
+### 3.1 AdGuard Home
+
+For each instance listed in `ADGUARD_INSTANCES`:
+
+- `GET {url}/control/querylog?limit=500` with HTTP basic auth, newest first.
+  Response: `{"oldest": "<RFC3339>", "data": [ ... ]}`.
+- Page backwards with `older_than=<oldest from the previous response>` until an
+  entry at or before the saved position is reached, a page is empty, or
+  `ADGUARD_MAX_PAGES` (default 20) pages were read.
+- Fields used from each entry: `time`, `client`, `client_info.name`,
+  `question.name`, `question.type`, `reason`, `status`, `rules[].text`,
+  `rules[].filter_list_id`, `upstream`, `elapsedMs`, `cached`, `answer[0].value`.
+- `blocked` is true when `reason` is one of `FilteredBlackList`,
+  `FilteredSafeBrowsing`, `FilteredParental`, `FilteredInvalid`,
+  `FilteredBlockedService`. Rewrites and SafeSearch substitutions are **not**
+  blocks.
+
+### 3.2 UniFi Network
+
+- **Login.** `POST {UNIFI_URL}/api/auth/login` with JSON
+  `{"username": ..., "password": ..., "remember": false}`. A successful login
+  sets a session cookie and returns a CSRF token in the `X-CSRF-Token` header.
+  Send that token, and any later `X-Updated-CSRF-Token`, on every `POST`.
+  Log in again on a 401 or 403.
+- **Fetch.** For each name in `UNIFI_LOGS` (default `all,threat-alert`):
+  `POST {UNIFI_URL}/proxy/network/v2/api/site/{UNIFI_SITE}/system-log/{name}`
+  with JSON `{"timestampFrom": <ms>, "timestampTo": <ms>, "pageNumber": n,
+  "pageSize": 200}`. Response: `{"data": [...], "page_number", "total_element_count",
+  "total_page_count"}`. Read pages until `page_number + 1 >= total_page_count`.
+- **Window.** From the saved position minus a 300 second overlap (late events),
+  to now. First run: now minus `UNIFI_BACKFILL_HOURS` (default 24).
+- **Event fields.** `id` (UUID), `timestamp` (ms), `category`, `subcategory`,
+  `key`, `severity`, `status`, `title_raw`, `message_raw`, `parameters` (a
+  mapping of name to an object), `target`.
+- This is UniFi's internal API. It can change between releases, so the collector
+  logs a clear warning, and bumps the error metric, when the response shape is
+  not what it expects, instead of failing silently.
+
+## 4. Output records
+
+Every record is one JSON object per line with at least:
+
+| Field | Meaning |
+|---|---|
+| `_time` | event time, RFC 3339 UTC |
+| `_msg` | short human-readable summary |
+| `source` | `adguard` or `unifi` |
+| `instance` | the AdGuard instance name, or `unifi` |
+
+AdGuard records add: `client`, `client_name`, `domain` (no trailing dot),
+`qtype`, `reason`, `blocked` (true/false), `rule`, `filter_list_id`, `upstream`,
+`elapsed_ms`, `cached`, `answer`.
+
+UniFi records add: `category`, `subcategory`, `key`, `severity`, `status`,
+`title`, `message`, `event_id`, plus one field per parameter:
+
+| Parameter shape | Fields written |
+|---|---|
+| object with `name` | `p_<param>` = the name |
+| object with `ip` | `p_<param>_ip` |
+| object with `hostname` | `p_<param>_host` |
+
+for example `p_client`, `p_client_ip`, `p_interface`, `p_network`,
+`p_trigger`, `p_src_client`, `p_dst_ip`. The full parameter object is also kept
+as `params_json`.
+
+Ingest URL: `{VLOGS_URL}/insert/jsonline?_stream_fields=source,instance&_time_field=_time&_msg_field=_msg`.
+Batches of at most 1000 lines; success is HTTP 200 or 204.
+
+## 5. Redaction (reduce detail later with one setting)
+
+- `ADGUARD_REDACT_DOMAINS_FOR`: comma list of IPs or CIDRs. For those clients the
+  `domain` and `answer` fields are replaced with `[redacted]`.
+- `ADGUARD_EXCLUDE_CLIENTS`: comma list of IPs or CIDRs whose queries are not
+  sent at all.
+- `UNIFI_REDACT`: comma list of `KEY:PARAM` pairs. The named parameter is dropped
+  from events with that `key` (for example `TRAFFIC_ROUTING_STARTED:TRIGGER`).
+
+Redaction happens before anything leaves the process.
+
+## 6. State and dedup
+
+`STATE_DIR` (default `/state`) holds one JSON file per source and instance:
+`{"position": <ms>, "seen": ["<id>", ...]}`. `seen` keeps the last 5000 ids
+(UniFi: `id`; AdGuard: sha1 of `time|client|domain|qtype|reason`). Files are
+written to a temporary name and renamed, so a crash never leaves a half-written
+file. A missing or corrupt state file means a fresh start with the backfill
+window.
+
+## 7. Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `VLOGS_URL` | `http://victorialogs:9428` | VictoriaLogs base URL |
+| `POLL_INTERVAL` | `60` | seconds between polls, per source |
+| `STATE_DIR` | `/state` | state files |
+| `LOG_LEVEL` | `INFO` | Python log level |
+| `METRICS_PORT` | `9140` | metrics and health listener; `0` disables |
+| `ADGUARD_INSTANCES` | empty | `name=url` pairs, comma separated; empty disables AdGuard |
+| `ADGUARD_<NAME>_USER` / `_PASS` | none | basic auth for that instance; `<NAME>` is the instance name upper-cased |
+| `ADGUARD_MAX_PAGES` | `20` | pages read per poll |
+| `ADGUARD_REDACT_DOMAINS_FOR` | empty | see section 5 |
+| `ADGUARD_EXCLUDE_CLIENTS` | empty | see section 5 |
+| `UNIFI_URL` | empty | e.g. `https://gateway.example`; empty disables UniFi |
+| `UNIFI_USER` / `UNIFI_PASS` | none | a read-only local account |
+| `UNIFI_SITE` | `default` | site name |
+| `UNIFI_VERIFY_TLS` | `false` | gateways usually use a self-signed certificate |
+| `UNIFI_LOGS` | `all,threat-alert` | which `system-log` feeds to read |
+| `UNIFI_BACKFILL_HOURS` | `24` | first-run window |
+| `UNIFI_REDACT` | empty | see section 5 |
+
+A source is enabled only when its URL variable is set. Missing credentials for
+an enabled source is a start-up error with a clear message. Credentials are read
+from the environment only and are never logged.
+
+## 8. Metrics and health
+
+An HTTP listener on `METRICS_PORT`:
+
+- `GET /metrics`, Prometheus text format:
+  `netlog_records_sent_total{source,instance}`,
+  `netlog_poll_errors_total{source,instance}`,
+  `netlog_last_success_timestamp_seconds{source,instance}`,
+  `netlog_dropped_total{source,instance,reason}`.
+- `GET /healthz`: 200 when every enabled source succeeded within three poll
+  intervals, otherwise 503.
+
+## 9. Failure handling
+
+- Network errors and non-2xx responses: log once per poll at WARNING, count the
+  error, keep the position, retry next poll with exponential backoff capped at
+  five minutes.
+- VictoriaLogs unreachable: all sources keep their positions, so nothing is lost
+  while it is down, up to what each source still retains.
+- One source failing never stops another.
+- `SIGTERM`: finish the current batch, save state, exit 0.
+
+## 10. Security
+
+- Runs as a non-root user; no shell, no extra packages beyond `requests`.
+- Only ever issues `GET` to AdGuard and `POST` search requests to UniFi's
+  read-only log API; no configuration changes.
+- Use a dedicated, read-only account for each system.
+- The state directory contains event ids only, not credentials.
+
+## 11. Testing
+
+`pytest`, with HTTP mocked (the `responses` library) and synthetic payloads in
+`tests/fixtures/`. Must cover: AdGuard paging and the stop condition; the
+`blocked` mapping for each reason; UniFi login, CSRF handling and re-login;
+UniFi paging and overlap; parameter flattening; dedup across overlapping polls;
+redaction rules; state written only after a successful send; atomic state file
+writes; corrupt state recovery; metrics output; the failure and backoff paths.
+
+## 12. Build and release
+
+`Dockerfile`: `python:3.12-slim`, non-root user, `requests` pinned in
+`requirements.txt`, entrypoint `python -m netlog_collector`. GitHub Actions on
+push to `main`: run the tests, build, and push
+`ghcr.io/calmstilton/netlog-collector:latest` and `:sha-<short>` with the
+`org.opencontainers.image.source` label. `latest` is the tag consumers follow.
