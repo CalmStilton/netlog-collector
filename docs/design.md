@@ -76,7 +76,7 @@ Every record is one JSON object per line with at least:
 | Field | Meaning |
 |---|---|
 | `_time` | event time, RFC 3339 UTC |
-| `_msg` | short human-readable summary |
+| `_msg` | one readable sentence (UniFi events: the event's own sentence with its parameters filled in, e.g. "alice accessed UniFi Network using the web app. Source IP: 10.0.0.2"; falls back to the title plus key parameters) |
 | `source` | `adguard` or `unifi` |
 | `instance` | the AdGuard instance name, or `unifi` |
 

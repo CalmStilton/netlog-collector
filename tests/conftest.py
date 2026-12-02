@@ -32,7 +32,7 @@ def unifi_event(i=1, ts=1_767_000_000_000, key="TRAFFIC_BLOCKED_KNOWN_SOURCE_CLI
     return {
         "id": f"00000000-0000-0000-0000-{i:012d}", "timestamp": ts, "category": "SECURITY",
         "subcategory": "SECURITY_FIREWALL", "key": key, "severity": "MEDIUM", "status": "NEW",
-        "title_raw": title, "message_raw": "msg",
+        "title_raw": title, "message_raw": "{SRC_CLIENT} was blocked from accessing {DST_IP} by {TRIGGER}.",
         "parameters": params if params is not None else {
             "SRC_CLIENT": {"id": "aa:bb", "name": "Thermostat", "ip": "10.0.0.9", "hostname": "therm"},
             "DST_IP": {"id": "1.2.3.4", "name": "1.2.3.4", "not_actionable": True},

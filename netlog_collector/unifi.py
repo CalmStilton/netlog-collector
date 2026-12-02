@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import time
 from typing import Callable, Dict, Optional, Set
 
@@ -19,6 +20,32 @@ MAX_PAGES = 200
 OVERLAP_MS = 300_000
 # Parameters shown after the title in the one-line message, in this order.
 SUMMARY = ("p_client", "p_src_client", "p_dst_ip", "p_trigger", "p_interface", "p_network")
+
+
+_PLACEHOLDER = re.compile(r"\{([A-Z][A-Z0-9_]*)\}")
+
+
+def render_message(template, params) -> str:
+    """Fill UniFi's sentence template, e.g. '{ADMIN} accessed {PLATFORM}', from the event parameters.
+
+    Placeholders with no matching parameter are left as they are.
+    """
+    if not template:
+        return ""
+    if not isinstance(params, dict):
+        return str(template)
+
+    def fill(match):
+        value = params.get(match.group(1))
+        if isinstance(value, dict):
+            for key in ("name", "display_property_value", "id"):
+                if value.get(key) not in (None, ""):
+                    return str(value[key])
+        elif value is not None:
+            return str(value)
+        return match.group(0)
+
+    return _PLACEHOLDER.sub(fill, str(template))
 
 
 def flatten_params(params, drop: Set[str]) -> Dict[str, object]:
@@ -150,10 +177,11 @@ class UnifiSource:
         if isinstance(params, dict) and drop:
             params = {k: v for k, v in params.items() if str(k).lower() not in drop}
         title = ev.get("title_raw") or key or "event"
+        sentence = render_message(ev.get("message_raw"), params)       # `params` already has redactions applied
         summary = " ".join(f"{k[2:]}={fields[k]}" for k in SUMMARY if k in fields)
         record = {
             "_time": iso_from_ms(ts),
-            "_msg": f"{title} | {summary}" if summary else str(title),
+            "_msg": sentence or (f"{title} | {summary}" if summary else str(title)),
             "source": self.source,
             "instance": self.instance,
             "feed": feed,
@@ -163,7 +191,7 @@ class UnifiSource:
             "severity": ev.get("severity"),
             "status": ev.get("status"),
             "title": ev.get("title_raw"),
-            "message": ev.get("message_raw"),
+            "message": sentence or None,
             "event_id": raw_id,
         }
         record.update(fields)

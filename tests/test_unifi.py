@@ -6,7 +6,7 @@ import responses
 
 from netlog_collector.config import from_env
 from netlog_collector.entry import SourceError
-from netlog_collector.unifi import PAGE_SIZE, UnifiSource, flatten_params
+from netlog_collector.unifi import PAGE_SIZE, UnifiSource, flatten_params, render_message
 from tests.conftest import unifi_event, unifi_page
 
 BASE = "https://gw.test"
@@ -37,7 +37,8 @@ def test_login_sends_csrf_and_builds_records():
     assert rec["key"] == "TRAFFIC_BLOCKED_KNOWN_SOURCE_CLIENT" and rec["feed"] == "all"
     assert rec["p_src_client"] == "Thermostat" and rec["p_src_client_ip"] == "10.0.0.9"
     assert rec["p_src_client_host"] == "therm" and rec["p_dst_ip"] == "1.2.3.4" and rec["p_trigger"] == "Block IoT"
-    assert rec["_msg"].startswith("Blocked by Firewall | ") and "src_client=Thermostat" in rec["_msg"]
+    assert rec["_msg"] == "Thermostat was blocked from accessing 1.2.3.4 by Block IoT."
+    assert rec["title"] == "Blocked by Firewall" and rec["message"] == rec["_msg"]
     assert json.loads(rec["params_json"])["TRIGGER"]["name"] == "Block IoT"
     assert res.entries[0].id == "all:00000000-0000-0000-0000-000000000001"
 
@@ -166,3 +167,36 @@ def test_flatten_params_shapes():
                           "D": {"id": "only"}, "E": None, "TRIGGER": {"name": "t"}}, {"trigger"})
     assert out == {"p_a": "n", "p_a_ip": "1.1.1.1", "p_a_host": "h", "p_b": 5, "p_c": "[1,2]"}
     assert flatten_params("nope", set()) == {}
+
+
+def test_render_message_fills_placeholders():
+    params = {"ADMIN": {"name": "alice"}, "IP": {"id": "x", "name": "10.0.0.2"},
+              "SETTING_NAME": {"display_property_value": "Syslog", "id": "k"}, "SECTION": {"id": "firewall"},
+              "COUNT": 3}
+    out = render_message("{ADMIN} made {COUNT} changes to {SETTING_NAME} in {SECTION}. From {IP}. {MISSING}", params)
+    assert out == "alice made 3 changes to Syslog in firewall. From 10.0.0.2. {MISSING}"
+    assert render_message(None, params) == "" and render_message("plain", None) == "plain"
+
+
+@responses.activate
+def test_message_falls_back_to_title_and_summary_without_a_template():
+    login()
+    ev = unifi_event(1)
+    ev["message_raw"] = None
+    responses.add(responses.POST, ALL, json=unifi_page([ev]))
+    responses.add(responses.POST, THREAT, json=unifi_page([]))
+    rec = make().fetch(None).entries[0].record
+    assert rec["_msg"].startswith("Blocked by Firewall | ") and "src_client=Thermostat" in rec["_msg"]
+    assert rec["message"] is None
+
+
+@responses.activate
+def test_redacted_parameters_do_not_leak_through_the_sentence():
+    login()
+    ev = unifi_event(1, key="TRAFFIC_ROUTING_STARTED", params={
+        "CLIENT": {"name": "Phone"}, "TRIGGER": {"name": "Private route"}})
+    ev["message_raw"] = "{CLIENT} started {TRIGGER}."
+    responses.add(responses.POST, ALL, json=unifi_page([ev]))
+    responses.add(responses.POST, THREAT, json=unifi_page([]))
+    rec = make(UNIFI_REDACT="TRAFFIC_ROUTING_STARTED:TRIGGER").fetch(None).entries[0].record
+    assert rec["_msg"] == "Phone started {TRIGGER}." and "Private route" not in json.dumps(rec)
