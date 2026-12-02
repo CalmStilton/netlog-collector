@@ -60,3 +60,16 @@ def test_unifi_and_redaction_settings():
 def test_password_is_not_in_repr():
     cfg = from_env({"UNIFI_URL": "https://g", "UNIFI_USER": "u", "UNIFI_PASS": "topsecret"})
     assert "topsecret" not in repr(cfg)
+
+
+def test_flows_are_off_by_default_and_opt_in():
+    base = {"UNIFI_URL": "https://g", "UNIFI_USER": "u", "UNIFI_PASS": "p"}
+    cfg = from_env(base)
+    assert cfg.unifi_flows is False and cfg.unifi_flows_backfill_hours == 1
+    cfg = from_env({**base, "UNIFI_FLOWS": "true", "UNIFI_FLOWS_BACKFILL_HOURS": "3"})
+    assert cfg.unifi_flows is True and cfg.unifi_flows_backfill_hours == 3
+
+
+def test_flows_need_the_unifi_connection():
+    with pytest.raises(ConfigError, match="UNIFI_URL"):
+        from_env({"UNIFI_FLOWS": "true"})

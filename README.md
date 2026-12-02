@@ -36,6 +36,10 @@ services:
       - collector_state:/state
 ```
 
+Add `UNIFI_FLOWS: "true"` to also record every connection the gateway saw (allowed
+and blocked) from UniFi's traffic-flows data; it is off by default because it is
+high volume.
+
 All settings are environment variables; see the table in
 [docs/design.md](docs/design.md#configuration). Keep credentials out of
 version control (for example as stack variables in your orchestrator).

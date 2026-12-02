@@ -41,6 +41,28 @@ def unifi_event(i=1, ts=1_767_000_000_000, key="TRAFFIC_BLOCKED_KNOWN_SOURCE_CLI
     }
 
 
+def unifi_flow(i=1, time=1_767_000_000_000, action="allowed", client="Living room TV", domains=("cdn.example.net",),
+               policies=("Allow All Traffic",), src_net="IoT ", dst_zone="External", region="GB", port=443,
+               service="HTTPS", bytes_tx=7000, bytes_rx=12000, direction="outgoing"):
+    """A traffic-flows row shaped like UniFi Network 11's, with invented hosts and addresses."""
+    return {
+        "action": action, "count": 1, "direction": direction, "duration_milliseconds": 4000,
+        "flow_start_time": time - 4000, "flow_end_time": time, "time": time,
+        "id": f"cache-00000000-0000-0000-0000-{i:012d}", "protocol": "TCP", "risk": "low", "service": service,
+        "destination": {"domains": list(domains), "id": "x", "ip": "203.0.113.9", "port": port, "region": region,
+                        "zone_id": "z1", "zone_name": dst_zone},
+        "in": {"network_id": "n1", "network_name": src_net},
+        "out": {"network_id": "n2", "network_name": "WAN"},
+        "policies": [{"id": f"p{k}", "internal_type": "FIREWALL_POLICY", "name": n, "type": "FIREWALL"}
+                     for k, n in enumerate(policies)],
+        "source": {"client_name": client, "host_name": "tv", "id": "aa:bb:cc:dd:ee:ff", "ip": "10.0.0.7",
+                   "mac": "aa:bb:cc:dd:ee:ff", "network_name": src_net, "port": 51000, "zone_name": "IoT",
+                   "client_oui": "Acme"},
+        "traffic_data": {"bytes_rx": bytes_rx, "bytes_tx": bytes_tx, "bytes_total": bytes_rx + bytes_tx,
+                         "packets_rx": 10, "packets_tx": 9, "packets_total": 19},
+    }
+
+
 def unifi_page(events, page=0, total=1):
     return {"data": events, "page_number": page, "total_page_count": total,
             "total_element_count": len(events)}

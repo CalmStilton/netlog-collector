@@ -14,7 +14,17 @@ from .metrics import Metrics, serve
 from .runner import Runner
 from .sink import VLogsSink
 from .state import State
-from .unifi import UnifiSource
+from .unifi import UnifiFlowsSource, UnifiSource
+
+
+def build_sources(cfg) -> list:
+    sources = [AdGuardSource(inst, cfg.adguard_max_pages, cfg.adguard_redact_for, cfg.adguard_exclude)
+               for inst in cfg.adguard]
+    if cfg.unifi_url:
+        sources.append(UnifiSource(cfg))
+        if cfg.unifi_flows:
+            sources.append(UnifiFlowsSource(cfg))
+    return sources
 
 
 def main() -> int:
@@ -27,10 +37,7 @@ def main() -> int:
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     log = logging.getLogger("netlog_collector")
 
-    sources = [AdGuardSource(inst, cfg.adguard_max_pages, cfg.adguard_redact_for, cfg.adguard_exclude)
-               for inst in cfg.adguard]
-    if cfg.unifi_url:
-        sources.append(UnifiSource(cfg))
+    sources = build_sources(cfg)
     if not sources:
         print("configuration error: nothing to do; set ADGUARD_INSTANCES and/or UNIFI_URL", file=sys.stderr)
         return 2

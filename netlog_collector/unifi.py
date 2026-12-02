@@ -197,3 +197,96 @@ class UnifiSource:
         record.update(fields)
         record["params_json"] = json.dumps(params, separators=(",", ":"), ensure_ascii=False)
         result.entries.append(Entry(f"{feed}:{raw_id}", ts, record))
+
+
+
+def _text(value) -> Optional[str]:
+    value = str(value).strip() if value is not None else ""
+    return value or None
+
+
+class UnifiFlowsSource(UnifiSource):
+    """UniFi traffic flows: every connection the gateway saw, allowed or blocked.
+
+    Uses the same login as the system-log source. UniFi returns newest first and stamps each flow with
+    its end time, which is the position and record time used here.
+    """
+    source = "flows"
+    instance = "unifi"
+
+    def fetch(self, position: Optional[int]) -> FetchResult:
+        result = FetchResult()
+        end_ms = int(self.now() * 1000)
+        if position is None:
+            start_ms = end_ms - self.cfg.unifi_flows_backfill_hours * 3600 * 1000
+        else:
+            start_ms = max(0, position - OVERLAP_MS)
+        path = f"/proxy/network/v2/api/site/{self.cfg.unifi_site}/traffic-flows"
+        page = 0
+        while page < MAX_PAGES:
+            payload = self._post(path, {"timestampFrom": start_ms, "timestampTo": end_ms,
+                                        "pageNumber": page, "pageSize": PAGE_SIZE})
+            for row in payload["data"]:
+                self._add_flow(row, result)
+            total = payload.get("total_page_count")
+            page += 1
+            if not payload["data"] or not isinstance(total, int) or page >= total:
+                break
+        return result
+
+    def _add_flow(self, row, result: FetchResult) -> None:
+        if not isinstance(row, dict):
+            result.drop("bad_entry")
+            return
+        ts = row.get("time")
+        if not isinstance(ts, (int, float)) or ts <= 0:
+            result.drop("no_timestamp")
+            return
+        ts = int(ts)
+        result.seen_ts(ts)
+        src, dst = row.get("source") or {}, row.get("destination") or {}
+        data = row.get("traffic_data") or {}
+        domains = dst.get("domains") or []
+        policies = ", ".join(p["name"] for p in row.get("policies") or [] if isinstance(p, dict) and p.get("name"))
+        flow_id = str(row.get("id") or hashlib.sha1(json.dumps(row, sort_keys=True).encode()).hexdigest())
+        record = {
+            "_time": iso_from_ms(ts),
+            "source": self.source,
+            "instance": self.instance,
+            "action": _text(row.get("action")),
+            "client_ip": _text(src.get("ip")),
+            "src_network": _text((row.get("in") or {}).get("network_name")),
+            "src_zone": _text(src.get("zone_name")),
+            "dst_domain": _text(domains[0]) if domains else None,
+            "dst_ip": _text(dst.get("ip")),
+            "dst_port": dst.get("port"),
+            "dst_country": _text(dst.get("region")),
+            "dst_zone": _text(dst.get("zone_name")),
+            "dst_network": _text((row.get("out") or {}).get("network_name")),
+            "protocol": _text(row.get("protocol")),
+            "service": _text(row.get("service")),
+            "direction": _text(row.get("direction")),
+            "risk": _text(row.get("risk")),
+            "policy": policies or None,
+            "bytes_tx": data.get("bytes_tx"),
+            "bytes_rx": data.get("bytes_rx"),
+            "bytes_total": data.get("bytes_total"),
+            "packets_total": data.get("packets_total"),
+            "count": row.get("count"),
+            "duration_ms": row.get("duration_milliseconds"),
+            "flow_id": flow_id,
+        }
+        # On local (inter-VLAN) flows UniFi puts the OTHER device's name and MAC on the source; only the IP
+        # is the real sender. So name the client only for flows that leave the network.
+        who = "client" if row.get("direction") != "local" else "peer"
+        record[who] = _text(src.get("client_name") or src.get("host_name"))
+        record[f"{who}_mac"] = _text(src.get("mac"))
+        target = record["dst_domain"] or record["dst_ip"] or "unknown"
+        if record["dst_port"] is not None:
+            target += f":{record['dst_port']}"
+        if record["service"]:
+            target += f" ({record['service']})"
+        msg = f"{record.get('client') or record.get('client_ip') or 'unknown'}: {record['action'] or 'seen'} to {target}"
+        record["_msg"] = msg + (f" by {record['policy']}" if record["policy"] else "")
+        record = {k: v for k, v in record.items() if v is not None}
+        result.entries.append(Entry(flow_id, ts, record))

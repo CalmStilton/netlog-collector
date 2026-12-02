@@ -39,6 +39,8 @@ class Config:
     unifi_logs: tuple = ("all", "threat-alert")
     unifi_backfill_hours: int = 24
     unifi_redact: tuple = ()  # ((key, frozenset of param names), ...)
+    unifi_flows: bool = False
+    unifi_flows_backfill_hours: int = 1
 
     def redact_map(self) -> dict:
         return {key: set(params) for key, params in self.unifi_redact}
@@ -123,6 +125,10 @@ def from_env(env: Mapping | None = None) -> Config:
     if unifi_url and not feeds:
         raise ConfigError("UNIFI_LOGS is empty")
 
+    flows = _bool(env.get("UNIFI_FLOWS", "false"))
+    if flows and not unifi_url:
+        raise ConfigError("UNIFI_FLOWS is on, so UNIFI_URL is required")
+
     return Config(
         vlogs_url=env.get("VLOGS_URL", "http://victorialogs:9428").strip().rstrip("/"),
         poll_interval=_int(env, "POLL_INTERVAL", 60, 5),
@@ -141,4 +147,6 @@ def from_env(env: Mapping | None = None) -> Config:
         unifi_logs=feeds or ("all", "threat-alert"),
         unifi_backfill_hours=_int(env, "UNIFI_BACKFILL_HOURS", 24, 1),
         unifi_redact=tuple((k, frozenset(v)) for k, v in grouped.items()),
+        unifi_flows=flows,
+        unifi_flows_backfill_hours=_int(env, "UNIFI_FLOWS_BACKFILL_HOURS", 1, 1),
     )

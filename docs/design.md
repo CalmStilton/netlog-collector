@@ -7,6 +7,8 @@ source:
 
 1. **AdGuard Home query logs**, from one or more instances.
 2. **UniFi Network system log** (`system-log` API), including threat alerts.
+3. **UniFi traffic flows** (`traffic-flows` API), optional: every connection the
+   gateway saw, allowed or blocked.
 
 Output goes to VictoriaLogs' JSON-lines ingest. Grafana (with the
 VictoriaLogs data source) does the searching and graphing; that is out of scope
@@ -68,6 +70,29 @@ For each instance listed in `ADGUARD_INSTANCES`:
 - This is UniFi's internal API. It can change between releases, so the collector
   logs a clear warning, and bumps the error metric, when the response shape is
   not what it expects, instead of failing silently.
+
+### 3.3 UniFi traffic flows (optional, `UNIFI_FLOWS=true`)
+
+- Same login and CSRF handling as 3.2.
+- `POST {UNIFI_URL}/proxy/network/v2/api/site/{UNIFI_SITE}/traffic-flows` with
+  `{"timestampFrom", "timestampTo", "pageNumber", "pageSize": 200}`; same paging as
+  the system log. Newest first. Each row's `time` is the flow's end time and is the
+  position and record time; its `id` is unique and is the dedup key.
+- Window: from the saved position minus 300 seconds, to now. First run: now minus
+  `UNIFI_FLOWS_BACKFILL_HOURS` (default 1; a busy network produces about 300 000
+  flows a day).
+- Record: `source=flows`, `instance=unifi`, `action` (`allowed` or `blocked`),
+  `client_ip`, `src_network`, `src_zone`, `dst_domain`, `dst_ip`, `dst_port`,
+  `dst_country`, `dst_zone`, `dst_network`, `protocol`, `service`, `direction`,
+  `risk`, `policy` (matching policy names, comma separated), `bytes_tx`, `bytes_rx`,
+  `bytes_total`, `packets_total`, `count`, `duration_ms`, `flow_id`. Empty values are
+  left out.
+- **Names on local flows.** On a `local` (between networks) flow UniFi puts the
+  *other* device's name and MAC on the source, while the IP is the real sender. So
+  `client` and `client_mac` are written only for flows that leave the network; for
+  local flows the same values are written as `peer` and `peer_mac`, and the message
+  names the client by IP.
+- A flow that UniFi updates later keeps its `id`, so only the first version is stored.
 
 ## 4. Output records
 
@@ -141,6 +166,8 @@ window.
 | `UNIFI_LOGS` | `all,threat-alert` | which `system-log` feeds to read |
 | `UNIFI_BACKFILL_HOURS` | `24` | first-run window |
 | `UNIFI_REDACT` | empty | see section 5 |
+| `UNIFI_FLOWS` | `false` | read traffic flows too (needs `UNIFI_URL`); see 3.3 |
+| `UNIFI_FLOWS_BACKFILL_HOURS` | `1` | first-run window for flows |
 
 A source is enabled only when its URL variable is set. Missing credentials for
 an enabled source is a start-up error with a clear message. Credentials are read
