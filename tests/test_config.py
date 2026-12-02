@@ -1,0 +1,62 @@
+import pytest
+
+from netlog_collector.config import ConfigError, from_env
+
+
+def base(**extra):
+    return {**extra}
+
+
+def test_defaults_enable_nothing():
+    cfg = from_env({})
+    assert cfg.adguard == () and cfg.unifi_url == ""
+    assert cfg.poll_interval == 60 and cfg.vlogs_url == "http://victorialogs:9428"
+    assert cfg.unifi_logs == ("all", "threat-alert") and cfg.unifi_verify_tls is False
+
+
+def test_adguard_instances_and_credentials():
+    cfg = from_env({"ADGUARD_INSTANCES": "primary=http://a:80, backup=http://b:8080/",
+                    "ADGUARD_PRIMARY_USER": "u1", "ADGUARD_PRIMARY_PASS": "p1",
+                    "ADGUARD_BACKUP_USER": "u2", "ADGUARD_BACKUP_PASS": "p2"})
+    assert [(i.name, i.url, i.user) for i in cfg.adguard] == [("primary", "http://a:80", "u1"),
+                                                              ("backup", "http://b:8080", "u2")]
+
+
+def test_dashes_in_instance_names_map_to_underscores():
+    cfg = from_env({"ADGUARD_INSTANCES": "back-up=http://b", "ADGUARD_BACK_UP_USER": "u",
+                    "ADGUARD_BACK_UP_PASS": "p"})
+    assert cfg.adguard[0].user == "u"
+
+
+@pytest.mark.parametrize("env,fragment", [
+    ({"ADGUARD_INSTANCES": "noequals"}, "name=url"),
+    ({"ADGUARD_INSTANCES": "bad name=http://a"}, "letters, digits"),
+    ({"ADGUARD_INSTANCES": "a=ftp://x"}, "http"),
+    ({"ADGUARD_INSTANCES": "a=http://x,a=http://y", "ADGUARD_A_USER": "u", "ADGUARD_A_PASS": "p"}, "twice"),
+    ({"ADGUARD_INSTANCES": "a=http://x"}, "ADGUARD_A_USER"),
+    ({"UNIFI_URL": "https://g"}, "UNIFI_USER"),
+    ({"UNIFI_URL": "gateway"}, "http"),
+    ({"POLL_INTERVAL": "abc"}, "whole number"),
+    ({"POLL_INTERVAL": "1"}, "at least"),
+    ({"ADGUARD_EXCLUDE_CLIENTS": "not-an-ip"}, "not an IP"),
+    ({"UNIFI_REDACT": "KEYONLY"}, "KEY:PARAM"),
+])
+def test_invalid_configuration_is_rejected(env, fragment):
+    with pytest.raises(ConfigError) as exc:
+        from_env(env)
+    assert fragment in str(exc.value)
+
+
+def test_unifi_and_redaction_settings():
+    cfg = from_env({"UNIFI_URL": "https://g/", "UNIFI_USER": "u", "UNIFI_PASS": "p",
+                    "UNIFI_VERIFY_TLS": "true", "UNIFI_LOGS": "all",
+                    "UNIFI_REDACT": "K1:TRIGGER, K1:Client, K2:X",
+                    "ADGUARD_REDACT_DOMAINS_FOR": "10.0.0.0/24, 10.1.1.1"})
+    assert cfg.unifi_url == "https://g" and cfg.unifi_verify_tls is True and cfg.unifi_logs == ("all",)
+    assert cfg.redact_map() == {"K1": {"trigger", "client"}, "K2": {"x"}}
+    assert len(cfg.adguard_redact_for) == 2
+
+
+def test_password_is_not_in_repr():
+    cfg = from_env({"UNIFI_URL": "https://g", "UNIFI_USER": "u", "UNIFI_PASS": "topsecret"})
+    assert "topsecret" not in repr(cfg)

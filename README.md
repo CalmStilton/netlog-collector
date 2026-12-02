@@ -13,7 +13,7 @@ searched and graphed in Grafana:
 Neither AdGuard Home nor UniFi can push these to a log store by themselves, so
 this polls their HTTP APIs and writes new entries as JSON lines.
 
-**Status:** design stage. See [docs/design.md](docs/design.md).
+**Status:** working; run by the author. Design: [docs/design.md](docs/design.md). Tests: `pip install -r requirements.txt -r requirements-dev.txt && python -m pytest`.
 
 ## Run
 

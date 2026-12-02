@@ -1,0 +1,63 @@
+"""Entry point: python -m netlog_collector"""
+from __future__ import annotations
+
+import logging
+import os
+import signal
+import sys
+import threading
+
+from . import __version__
+from .adguard import AdGuardSource
+from .config import ConfigError, from_env
+from .metrics import Metrics, serve
+from .runner import Runner
+from .sink import VLogsSink
+from .state import State
+from .unifi import UnifiSource
+
+
+def main() -> int:
+    try:
+        cfg = from_env()
+    except ConfigError as exc:
+        print(f"configuration error: {exc}", file=sys.stderr)
+        return 2
+    logging.basicConfig(level=getattr(logging, cfg.log_level, logging.INFO),
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    log = logging.getLogger("netlog_collector")
+
+    sources = [AdGuardSource(inst, cfg.adguard_max_pages, cfg.adguard_redact_for, cfg.adguard_exclude)
+               for inst in cfg.adguard]
+    if cfg.unifi_url:
+        sources.append(UnifiSource(cfg))
+    if not sources:
+        print("configuration error: nothing to do; set ADGUARD_INSTANCES and/or UNIFI_URL", file=sys.stderr)
+        return 2
+
+    metrics = Metrics()
+    sink = VLogsSink(cfg.vlogs_url)
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+
+    runners = []
+    for src in sources:
+        path = os.path.join(cfg.state_dir, f"{src.source}_{src.instance}.json")
+        runners.append(Runner(src, State(path), sink, metrics, cfg.poll_interval, stop))
+    if cfg.metrics_port:
+        serve(metrics, cfg.metrics_port, max_age=cfg.poll_interval * 3 + 60)
+
+    log.info("netlog-collector %s starting: %s", __version__,
+             ", ".join(f"{s.source}/{s.instance}" for s in sources))
+    for r in runners:
+        r.start()
+    stop.wait()
+    log.info("stopping")
+    for r in runners:
+        r.join(timeout=35)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -178,8 +178,9 @@ An HTTP listener on `METRICS_PORT`:
 
 ## 11. Testing
 
-`pytest`, with HTTP mocked (the `responses` library) and synthetic payloads in
-`tests/fixtures/`. Must cover: AdGuard paging and the stop condition; the
+`pytest`, with HTTP mocked (the `responses` library) and synthetic payloads built
+in `tests/conftest.py`, plus one end-to-end test that runs the real process
+against fake AdGuard and VictoriaLogs servers. Must cover: AdGuard paging and the stop condition; the
 `blocked` mapping for each reason; UniFi login, CSRF handling and re-login;
 UniFi paging and overlap; parameter flattening; dedup across overlapping polls;
 redaction rules; state written only after a successful send; atomic state file
@@ -191,4 +192,5 @@ writes; corrupt state recovery; metrics output; the failure and backoff paths.
 `requirements.txt`, entrypoint `python -m netlog_collector`. GitHub Actions on
 push to `main`: run the tests, build, and push
 `ghcr.io/calmstilton/netlog-collector:latest` and `:sha-<short>` with the
-`org.opencontainers.image.source` label. `latest` is the tag consumers follow.
+`org.opencontainers.image.source` label, after checking that the image refuses to
+start with nothing configured. `latest` is the tag consumers follow.

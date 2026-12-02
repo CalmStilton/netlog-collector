@@ -1,0 +1,171 @@
+"""UniFi Network system-log source (UniFi's internal v2 API; checked on Network 11)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import time
+from typing import Callable, Dict, Optional, Set
+
+import requests
+
+from .config import Config
+from .entry import Entry, FetchResult, SourceError, iso_from_ms
+
+log = logging.getLogger(__name__)
+
+PAGE_SIZE = 200
+MAX_PAGES = 200
+OVERLAP_MS = 300_000
+# Parameters shown after the title in the one-line message, in this order.
+SUMMARY = ("p_client", "p_src_client", "p_dst_ip", "p_trigger", "p_interface", "p_network")
+
+
+def flatten_params(params, drop: Set[str]) -> Dict[str, object]:
+    """Turn UniFi's {NAME: {id, name, ip, hostname, ...}} parameters into flat p_* fields."""
+    out: Dict[str, object] = {}
+    if not isinstance(params, dict):
+        return out
+    for raw_name, value in params.items():
+        name = str(raw_name).lower()
+        if name in drop:
+            continue
+        if isinstance(value, dict):
+            if value.get("name") not in (None, ""):
+                out[f"p_{name}"] = value["name"]
+            if value.get("ip") not in (None, ""):
+                out[f"p_{name}_ip"] = value["ip"]
+            if value.get("hostname") not in (None, ""):
+                out[f"p_{name}_host"] = value["hostname"]
+        elif isinstance(value, (list, tuple)):
+            out[f"p_{name}"] = json.dumps(value, separators=(",", ":"))
+        elif value is not None:
+            out[f"p_{name}"] = value
+    return out
+
+
+class UnifiSource:
+    source = "unifi"
+    instance = "unifi"
+
+    def __init__(self, cfg: Config, session: Optional[requests.Session] = None,
+                 now: Callable[[], float] = time.time, timeout: int = 30):
+        self.cfg = cfg
+        self.base = cfg.unifi_url
+        self.session = session or requests.Session()
+        self.session.verify = cfg.unifi_verify_tls
+        if not cfg.unifi_verify_tls:
+            try:
+                import urllib3
+                urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+            except Exception:  # pragma: no cover
+                pass
+        self.now = now
+        self.timeout = timeout
+        self.redact = cfg.redact_map()
+        self._csrf: Optional[str] = None
+
+    # --- session -----------------------------------------------------------------------
+    def _login(self) -> None:
+        try:
+            resp = self.session.post(
+                f"{self.base}/api/auth/login",
+                json={"username": self.cfg.unifi_user, "password": self.cfg.unifi_pass, "remember": False},
+                timeout=self.timeout,
+            )
+        except requests.RequestException as exc:
+            raise SourceError(f"UniFi login failed ({type(exc).__name__})") from exc
+        if resp.status_code != 200:
+            raise SourceError(f"UniFi login failed: HTTP {resp.status_code}")
+        self._csrf = resp.headers.get("X-CSRF-Token") or resp.headers.get("X-Updated-CSRF-Token")
+        if not self._csrf:
+            log.warning("UniFi login gave no CSRF token; requests may be refused")
+
+    def _post(self, path: str, body: dict) -> dict:
+        for attempt in (1, 2):
+            if self._csrf is None and not self.session.cookies:
+                self._login()
+            headers = {"X-CSRF-Token": self._csrf} if self._csrf else {}
+            try:
+                resp = self.session.post(f"{self.base}{path}", json=body, headers=headers,
+                                         timeout=self.timeout)
+            except requests.RequestException as exc:
+                raise SourceError(f"UniFi request failed ({type(exc).__name__})") from exc
+            updated = resp.headers.get("X-Updated-CSRF-Token")
+            if updated:
+                self._csrf = updated
+            if resp.status_code in (401, 403) and attempt == 1:
+                self.session.cookies.clear()
+                self._csrf = None
+                self._login()
+                continue
+            if resp.status_code != 200:
+                raise SourceError(f"UniFi returned HTTP {resp.status_code} for {path}")
+            try:
+                payload = resp.json()
+            except ValueError as exc:
+                raise SourceError("UniFi reply is not JSON") from exc
+            if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+                raise SourceError("UniFi reply is not the expected shape (data list missing)")
+            return payload
+        raise SourceError("UniFi request failed after re-login")  # pragma: no cover
+
+    # --- fetching ----------------------------------------------------------------------
+    def fetch(self, position: Optional[int]) -> FetchResult:
+        result = FetchResult()
+        end_ms = int(self.now() * 1000)
+        if position is None:
+            start_ms = end_ms - self.cfg.unifi_backfill_hours * 3600 * 1000
+        else:
+            start_ms = max(0, position - OVERLAP_MS)
+        for feed in self.cfg.unifi_logs:
+            path = f"/proxy/network/v2/api/site/{self.cfg.unifi_site}/system-log/{feed}"
+            page = 0
+            while page < MAX_PAGES:
+                payload = self._post(path, {"timestampFrom": start_ms, "timestampTo": end_ms,
+                                            "pageNumber": page, "pageSize": PAGE_SIZE})
+                for ev in payload["data"]:
+                    self._add(feed, ev, result)
+                total = payload.get("total_page_count")
+                page += 1
+                if not payload["data"] or not isinstance(total, int) or page >= total:
+                    break
+        return result
+
+    def _add(self, feed: str, ev, result: FetchResult) -> None:
+        if not isinstance(ev, dict):
+            result.drop("bad_entry")
+            return
+        ts = ev.get("timestamp")
+        if not isinstance(ts, (int, float)) or ts <= 0:
+            result.drop("no_timestamp")
+            return
+        ts = int(ts) * 1000 if ts < 10**11 else int(ts)   # tolerate seconds
+        result.seen_ts(ts)
+        key = ev.get("key") or ""
+        raw_id = ev.get("id") or hashlib.sha1(json.dumps(ev, sort_keys=True).encode()).hexdigest()
+        drop = {p.lower() for p in self.redact.get(key, ())}
+        fields = flatten_params(ev.get("parameters"), drop)
+        params = ev.get("parameters")
+        if isinstance(params, dict) and drop:
+            params = {k: v for k, v in params.items() if str(k).lower() not in drop}
+        title = ev.get("title_raw") or key or "event"
+        summary = " ".join(f"{k[2:]}={fields[k]}" for k in SUMMARY if k in fields)
+        record = {
+            "_time": iso_from_ms(ts),
+            "_msg": f"{title} | {summary}" if summary else str(title),
+            "source": self.source,
+            "instance": self.instance,
+            "feed": feed,
+            "category": ev.get("category"),
+            "subcategory": ev.get("subcategory"),
+            "key": key,
+            "severity": ev.get("severity"),
+            "status": ev.get("status"),
+            "title": ev.get("title_raw"),
+            "message": ev.get("message_raw"),
+            "event_id": raw_id,
+        }
+        record.update(fields)
+        record["params_json"] = json.dumps(params, separators=(",", ":"), ensure_ascii=False)
+        result.entries.append(Entry(f"{feed}:{raw_id}", ts, record))

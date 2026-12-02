@@ -1,0 +1,53 @@
+name: build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/calmstilton/netlog-collector   # lowercase is required by GHCR
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: python -m pytest -q
+
+  image:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build, check, push
+        run: |
+          short=$(echo "${{ github.sha }}" | cut -c1-7)
+          docker build --pull --provenance=false --sbom=false \
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            --label "org.opencontainers.image.revision=${{ github.sha }}" \
+            -t "$IMAGE:latest" -t "$IMAGE:sha-$short" .
+          # With nothing configured the collector must refuse to start, with a clear message.
+          set +e
+          out=$(docker run --rm "$IMAGE:latest" 2>&1); code=$?
+          set -e
+          echo "$out"
+          [ "$code" = 2 ] && echo "$out" | grep -q "nothing to do"
+          docker push "$IMAGE:latest"
+          docker push "$IMAGE:sha-$short"
