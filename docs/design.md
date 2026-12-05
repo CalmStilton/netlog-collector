@@ -122,6 +122,26 @@ For each instance listed in `ADGUARD_INSTANCES`:
 - An auth, HTTP or GraphQL error raises a source error (retried with back-off); error
   text never contains the token.
 
+### 3.5 Caddy access log (optional, `CADDY_ACCESS_LOG=<path>`)
+
+Who reaches the names served by a Caddy reverse proxy. Caddy writes a JSON access log to a volume that the
+collector mounts read-only; the collector also reads the rolled, uncompressed backups next to it
+(`access-<time>-size.log`; compressed `.gz` backups are ignored, so Caddy must roll with `roll_uncompressed`).
+
+- One record per minute, host, client address and status, with `requests` and `bytes`. Same field names as the
+  Cloudflare records (`service`, `client_ip`, `status`, `status_class`, `blocked`, `requests`, `bytes`), so one
+  dashboard style serves both. `service` is the host minus `CADDY_DOMAIN`; other hosts (an address, a stray name)
+  become `(other)`, the bare domain `(root)`, and a host with odd characters `(invalid)`.
+- `blocked=yes` means status 403.
+- Only `ts`, `status`, `size`, `request.host` and `request.client_ip` (else `remote_ip`) are read. The path, query
+  and headers are never read, so they cannot reach a record. Configure Caddy's `format filter` to delete them from the
+  file as well.
+- A minute is read once it is 5 seconds old. The state position is the exclusive end of the last minute read. Byte
+  offsets are kept in memory per file (by inode); after a restart the files are re-read from the start and lines
+  before the saved position are skipped, so nothing is sent twice.
+- A missing log file is a source error (usually a volume that is not mounted), so the "source stalled" alert fires.
+  Lines that are not JSON or lack a field are counted in `netlog_dropped_total` (`malformed`, `incomplete`).
+
 ## 4. Output records
 
 Every record is one JSON object per line with at least:
@@ -200,6 +220,8 @@ window.
 | `CLOUDFLARE_API_TOKEN` | none | read-only token (Zone, Analytics, Read); secret |
 | `CLOUDFLARE_ZONE` | none | the zone (domain) to read; required when on |
 | `CLOUDFLARE_BACKFILL_HOURS` | `24` | first-run window |
+| `CADDY_ACCESS_LOG` | none | path of Caddy's JSON access log; setting it turns the source on; see 3.5 |
+| `CADDY_DOMAIN` | none | the proxy's domain (for example `lan.example.com`); required when the log is set |
 
 A source is enabled only when its URL variable is set. Missing credentials for
 an enabled source is a start-up error with a clear message. Credentials are read

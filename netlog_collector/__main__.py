@@ -9,6 +9,7 @@ import threading
 
 from . import __version__
 from .adguard import AdGuardSource
+from .caddy import CaddySource
 from .cloudflare import CloudflareSource
 from .config import ConfigError, from_env
 from .metrics import Metrics, serve
@@ -27,6 +28,8 @@ def build_sources(cfg) -> list:
             sources.append(UnifiFlowsSource(cfg))
     if cfg.cloudflare:
         sources.append(CloudflareSource(cfg))
+    if cfg.caddy_access_log:
+        sources.append(CaddySource(cfg))
     return sources
 
 
@@ -42,7 +45,7 @@ def main() -> int:
 
     sources = build_sources(cfg)
     if not sources:
-        print("configuration error: nothing to do; set ADGUARD_INSTANCES, UNIFI_URL and/or CLOUDFLARE_ANALYTICS", file=sys.stderr)
+        print("configuration error: nothing to do; set ADGUARD_INSTANCES, UNIFI_URL, CLOUDFLARE_ANALYTICS and/or CADDY_ACCESS_LOG", file=sys.stderr)
         return 2
 
     metrics = Metrics()

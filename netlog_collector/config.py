@@ -45,6 +45,8 @@ class Config:
     cloudflare_token: str = field(default="", repr=False)
     cloudflare_zone: str = ""
     cloudflare_backfill_hours: int = 24
+    caddy_access_log: str = ""
+    caddy_domain: str = ""
 
     def redact_map(self) -> dict:
         return {key: set(params) for key, params in self.unifi_redact}
@@ -144,6 +146,15 @@ def from_env(env: Mapping | None = None) -> Config:
         if not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", cf_zone):
             raise ConfigError(f"CLOUDFLARE_ZONE {cf_zone!r} must be a domain name such as example.com")
 
+    caddy_log = env.get("CADDY_ACCESS_LOG", "").strip()
+    caddy_domain = env.get("CADDY_DOMAIN", "").strip().lower()
+    if caddy_log:
+        if not caddy_domain:
+            raise ConfigError("CADDY_ACCESS_LOG is set, so CADDY_DOMAIN (the proxy's domain, such as lan.example.com) "
+                              "is required")
+        if not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", caddy_domain):
+            raise ConfigError(f"CADDY_DOMAIN {caddy_domain!r} must be a domain name such as lan.example.com")
+
     return Config(
         vlogs_url=env.get("VLOGS_URL", "http://victorialogs:9428").strip().rstrip("/"),
         poll_interval=_int(env, "POLL_INTERVAL", 60, 5),
@@ -168,4 +179,6 @@ def from_env(env: Mapping | None = None) -> Config:
         cloudflare_token=cf_token,
         cloudflare_zone=cf_zone,
         cloudflare_backfill_hours=_int(env, "CLOUDFLARE_BACKFILL_HOURS", 24, 1),
+        caddy_access_log=caddy_log,
+        caddy_domain=caddy_domain,
     )

@@ -47,6 +47,10 @@ five-minute groups. `CLOUDFLARE_ZONE` names the zone to read (required). Request
 paths are never stored; requests for files that hold secrets (`.env`, database
 dumps, keys) are recorded only as a category such as `env-file`.
 
+Set `CADDY_ACCESS_LOG` (path of Caddy's JSON access log, on a volume shared read-only) and `CADDY_DOMAIN`
+to record who reaches the names served by a Caddy proxy, in one-minute groups. The request path, query and
+headers are never read. See [docs/design.md](docs/design.md) section 3.5 for the matching Caddy `log` block.
+
 All settings are environment variables; see the table in
 [docs/design.md](docs/design.md#configuration). Keep credentials out of
 version control (for example as stack variables in your orchestrator).
