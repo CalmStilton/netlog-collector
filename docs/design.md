@@ -94,6 +94,34 @@ For each instance listed in `ADGUARD_INSTANCES`:
   names the client by IP.
 - A flow that UniFi updates later keeps its `id`, so only the first version is stored.
 
+### 3.4 Cloudflare analytics (optional, `CLOUDFLARE_ANALYTICS=true`)
+
+- Reads Cloudflare's GraphQL `httpRequestsAdaptiveGroups` dataset for one zone with a
+  read-only token (Zone, Analytics, Read). `GET /zones?name=` finds the zone id once;
+  `POST /graphql` reads the groups.
+- Window: every poll reads the five-minute buckets that are at least 10 minutes old and
+  were not read before (so late data has landed), at most one hour per query. Cloudflare
+  returns at most 10 000 groups per query; a full window is counted as
+  `netlog_dropped_total{reason="window_overflow"}` and logged. First run: back
+  `CLOUDFLARE_BACKFILL_HOURS` (default 24). The state position is the exclusive end
+  boundary already read, so a quiet period still moves it forward. When no new bucket
+  has settled, no request is made.
+- Groups are keyed by bucket, host, visitor address, country, status, probe category and
+  security source; counts and bytes are summed. Record: `source=cloudflare`,
+  `instance=<zone>`, `_time` (bucket start), `host`, `service` (host without the zone),
+  `client_ip`, `country`, `status`, `status_class` (`2xx`...), `blocked`, `security`,
+  `probe`, `secret`, `requests`, `bytes`. Empty values are left out.
+- **Paths are never stored.** Each request path is classified by `probes.classify` and
+  dropped; only the category survives (`env-file`, `vcs`, `cloud-credentials`, `keys`,
+  `db-dump`, `config`, `backup`, `logs`, `system`, `admin-probe`). `secret=yes` marks every
+  category except `admin-probe`. Ordinary paths are merged into one row per
+  host, address, country and status.
+- `blocked=yes` means status 403 or a Cloudflare firewall security source. It is a best
+  effort: a 403 from the origin looks the same.
+- Cloudflare's adaptive data can be sampled on busy zones; counts are then estimates.
+- An auth, HTTP or GraphQL error raises a source error (retried with back-off); error
+  text never contains the token.
+
 ## 4. Output records
 
 Every record is one JSON object per line with at least:
@@ -168,6 +196,10 @@ window.
 | `UNIFI_REDACT` | empty | see section 5 |
 | `UNIFI_FLOWS` | `false` | read traffic flows too (needs `UNIFI_URL`); see 3.3 |
 | `UNIFI_FLOWS_BACKFILL_HOURS` | `1` | first-run window for flows |
+| `CLOUDFLARE_ANALYTICS` | `false` | read Cloudflare analytics for a zone (needs `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ZONE`); see 3.4 |
+| `CLOUDFLARE_API_TOKEN` | none | read-only token (Zone, Analytics, Read); secret |
+| `CLOUDFLARE_ZONE` | none | the zone (domain) to read; required when on |
+| `CLOUDFLARE_BACKFILL_HOURS` | `24` | first-run window |
 
 A source is enabled only when its URL variable is set. Missing credentials for
 an enabled source is a start-up error with a clear message. Credentials are read

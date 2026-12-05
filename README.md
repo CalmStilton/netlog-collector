@@ -40,6 +40,13 @@ Add `UNIFI_FLOWS: "true"` to also record every connection the gateway saw (allow
 and blocked) from UniFi's traffic-flows data; it is off by default because it is
 high volume.
 
+Set `CLOUDFLARE_ANALYTICS: "true"`, `CLOUDFLARE_ZONE` and `CLOUDFLARE_API_TOKEN` (a read-only token with
+Zone, Analytics, Read) to record who reaches the services published through a
+Cloudflare Tunnel: service, visitor address and country, status and bytes, in
+five-minute groups. `CLOUDFLARE_ZONE` names the zone to read (required). Request
+paths are never stored; requests for files that hold secrets (`.env`, database
+dumps, keys) are recorded only as a category such as `env-file`.
+
 All settings are environment variables; see the table in
 [docs/design.md](docs/design.md#configuration). Keep credentials out of
 version control (for example as stack variables in your orchestrator).

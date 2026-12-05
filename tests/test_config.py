@@ -73,3 +73,35 @@ def test_flows_are_off_by_default_and_opt_in():
 def test_flows_need_the_unifi_connection():
     with pytest.raises(ConfigError, match="UNIFI_URL"):
         from_env({"UNIFI_FLOWS": "true"})
+
+
+def test_cloudflare_is_off_by_default():
+    cfg = from_env({})
+    assert cfg.cloudflare is False and cfg.cloudflare_zone == "" and cfg.cloudflare_backfill_hours == 24
+
+
+def test_cloudflare_needs_a_token_when_on():
+    with pytest.raises(ConfigError, match="CLOUDFLARE_API_TOKEN"):
+        from_env({"CLOUDFLARE_ANALYTICS": "true", "CLOUDFLARE_ZONE": "example.test"})
+
+
+def test_cloudflare_needs_a_zone_when_on():
+    with pytest.raises(ConfigError, match="CLOUDFLARE_ZONE"):
+        from_env({"CLOUDFLARE_ANALYTICS": "true", "CLOUDFLARE_API_TOKEN": "t"})
+
+
+def test_cloudflare_settings_are_read():
+    cfg = from_env({"CLOUDFLARE_ANALYTICS": "yes", "CLOUDFLARE_API_TOKEN": " tok ", "CLOUDFLARE_ZONE": "Example.Test",
+                    "CLOUDFLARE_BACKFILL_HOURS": "6"})
+    assert cfg.cloudflare and cfg.cloudflare_token == "tok" and cfg.cloudflare_zone == "example.test"
+    assert cfg.cloudflare_backfill_hours == 6
+
+
+def test_cloudflare_zone_must_be_a_domain():
+    with pytest.raises(ConfigError, match="CLOUDFLARE_ZONE"):
+        from_env({"CLOUDFLARE_ANALYTICS": "true", "CLOUDFLARE_API_TOKEN": "t", "CLOUDFLARE_ZONE": "not a domain"})
+
+
+def test_the_token_never_appears_in_repr():
+    cfg = from_env({"CLOUDFLARE_ANALYTICS": "true", "CLOUDFLARE_API_TOKEN": "tok-secret", "CLOUDFLARE_ZONE": "example.test"})
+    assert "tok-secret" not in repr(cfg)

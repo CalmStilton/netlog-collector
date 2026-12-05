@@ -41,6 +41,10 @@ class Config:
     unifi_redact: tuple = ()  # ((key, frozenset of param names), ...)
     unifi_flows: bool = False
     unifi_flows_backfill_hours: int = 1
+    cloudflare: bool = False
+    cloudflare_token: str = field(default="", repr=False)
+    cloudflare_zone: str = ""
+    cloudflare_backfill_hours: int = 24
 
     def redact_map(self) -> dict:
         return {key: set(params) for key, params in self.unifi_redact}
@@ -129,6 +133,17 @@ def from_env(env: Mapping | None = None) -> Config:
     if flows and not unifi_url:
         raise ConfigError("UNIFI_FLOWS is on, so UNIFI_URL is required")
 
+    cloudflare = _bool(env.get("CLOUDFLARE_ANALYTICS", "false"))
+    cf_token = env.get("CLOUDFLARE_API_TOKEN", "").strip()
+    cf_zone = env.get("CLOUDFLARE_ZONE", "").strip().lower()
+    if cloudflare:
+        if not cf_token:
+            raise ConfigError("CLOUDFLARE_ANALYTICS is on, so CLOUDFLARE_API_TOKEN is required")
+        if not cf_zone:
+            raise ConfigError("CLOUDFLARE_ANALYTICS is on, so CLOUDFLARE_ZONE (the domain to read) is required")
+        if not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", cf_zone):
+            raise ConfigError(f"CLOUDFLARE_ZONE {cf_zone!r} must be a domain name such as example.com")
+
     return Config(
         vlogs_url=env.get("VLOGS_URL", "http://victorialogs:9428").strip().rstrip("/"),
         poll_interval=_int(env, "POLL_INTERVAL", 60, 5),
@@ -149,4 +164,8 @@ def from_env(env: Mapping | None = None) -> Config:
         unifi_redact=tuple((k, frozenset(v)) for k, v in grouped.items()),
         unifi_flows=flows,
         unifi_flows_backfill_hours=_int(env, "UNIFI_FLOWS_BACKFILL_HOURS", 1, 1),
+        cloudflare=cloudflare,
+        cloudflare_token=cf_token,
+        cloudflare_zone=cf_zone,
+        cloudflare_backfill_hours=_int(env, "CLOUDFLARE_BACKFILL_HOURS", 24, 1),
     )
