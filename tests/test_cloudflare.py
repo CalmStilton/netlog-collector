@@ -96,6 +96,34 @@ def test_a_row_with_no_bucket_time_is_dropped_and_counted():
     assert len(res.entries) == 1 and res.drops == {"no_timestamp": 1, "bad_entry": 1}
 
 
+def test_the_response_content_type_is_kept_on_the_record():
+    rec = rows_to_records(cf_group(path="/config", content_type="html")).entries[0].record
+    assert rec["content_type"] == "html"
+
+
+def test_a_missing_or_blank_content_type_is_left_out():
+    for blank in (None, "", "  "):
+        rec = rows_to_records(cf_group(content_type=blank)).entries[0].record
+        assert "content_type" not in rec
+
+
+def test_the_same_probe_answered_with_different_content_types_stays_separate():
+    res = rows_to_records(cf_group(path="/config", content_type="html", count=2),
+                          cf_group(path="/config", content_type="json", count=1))
+    assert sorted(e.record["content_type"] for e in res.entries) == ["html", "json"]
+    assert len({e.id for e in res.entries}) == 2
+
+
+def test_content_type_never_brings_the_path_into_the_record_or_id():
+    res = rows_to_records(cf_group(path="/dbdump.sql", status=200, content_type="html"))
+    assert "dbdump" not in json.dumps(res.entries[0].record) and "dbdump" not in res.entries[0].id
+
+
+def test_the_query_asks_cloudflare_for_the_content_type():
+    from netlog_collector.cloudflare import QUERY
+    assert "edgeResponseContentTypeName" in QUERY
+
+
 def test_missing_optional_dimensions_are_left_out_of_the_record():
     res = rows_to_records(cf_group(country=None, ip=None, status=None))
     rec = res.entries[0].record

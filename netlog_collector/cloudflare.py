@@ -28,7 +28,8 @@ QUERY = (
     "query($zone:String!,$from:Time!,$to:Time!,$limit:Int!){viewer{zones(filter:{zoneTag:$zone}){"
     "httpRequestsAdaptiveGroups(limit:$limit,filter:{datetime_geq:$from,datetime_lt:$to}){"
     "count sum{edgeResponseBytes} dimensions{datetimeFiveMinutes clientRequestHTTPHost clientIP "
-    "clientCountryName edgeResponseStatus clientRequestPath securitySource}}}}}"
+    "clientCountryName edgeResponseStatus clientRequestPath securitySource "
+    "edgeResponseContentTypeName}}}}}"
 )
 
 
@@ -132,13 +133,14 @@ class CloudflareSource:
             status = dims.get("edgeResponseStatus")
             key = (ts, _text(dims.get("clientRequestHTTPHost")), _text(dims.get("clientIP")),
                    _text(dims.get("clientCountryName")), status if isinstance(status, int) else None,
-                   classify(dims.get("clientRequestPath")), _text(dims.get("securitySource")))
+                   classify(dims.get("clientRequestPath")), _text(dims.get("securitySource")),
+                   _text(dims.get("edgeResponseContentTypeName")))
             total = merged.setdefault(key, [0, 0])
             total[0] += int(row.get("count") or 0)
             total[1] += int((row.get("sum") or {}).get("edgeResponseBytes") or 0)
         zone = self.cfg.cloudflare_zone
         for key, (count, size) in merged.items():
-            ts, host, ip, country, status, probe, security = key
+            ts, host, ip, country, status, probe, security, content_type = key
             service = None
             if host:
                 if host.endswith("." + zone):
@@ -160,6 +162,7 @@ class CloudflareSource:
                 "security": security if firewall else None,
                 "probe": probe,
                 "secret": "yes" if probe in SECRET_CATEGORIES else None,
+                "content_type": content_type,
                 "requests": count,
                 "bytes": size,
             }

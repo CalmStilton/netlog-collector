@@ -112,12 +112,12 @@ __all__ = ["iso_from_ms"]
 
 
 def cf_group(bucket="2026-12-05T04:00:00Z", host="app.example.test", ip="203.0.113.7", country="GB", status=200,
-             path="/", security="unknown", count=3, size=1200):
+             path="/", security="unknown", count=3, size=1200, content_type=None):
     """One httpRequestsAdaptiveGroups row, shaped like Cloudflare's GraphQL reply (invented values)."""
     return {"count": count, "sum": {"edgeResponseBytes": size},
             "dimensions": {"datetimeFiveMinutes": bucket, "clientRequestHTTPHost": host, "clientIP": ip,
                            "clientCountryName": country, "edgeResponseStatus": status, "clientRequestPath": path,
-                           "securitySource": security}}
+                           "securitySource": security, "edgeResponseContentTypeName": content_type}}
 
 
 def cf_reply(groups):

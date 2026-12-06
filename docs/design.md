@@ -110,7 +110,7 @@ For each instance listed in `ADGUARD_INSTANCES`:
   security source; counts and bytes are summed. Record: `source=cloudflare`,
   `instance=<zone>`, `_time` (bucket start), `host`, `service` (host without the zone),
   `client_ip`, `country`, `status`, `status_class` (`2xx`...), `blocked`, `security`,
-  `probe`, `secret`, `requests`, `bytes`. Empty values are left out.
+  `probe`, `secret`, `content_type` (Cloudflare's name for the response type: `html`, `json`, `txt`, `empty`...), `requests`, `bytes`. Empty values are left out.
 - **Paths are never stored.** Each request path is classified by `probes.classify` and
   dropped; only the category survives (`env-file`, `vcs`, `cloud-credentials`, `keys`,
   `db-dump`, `config`, `backup`, `logs`, `system`, `admin-probe`). `secret=yes` marks every
