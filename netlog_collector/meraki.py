@@ -45,6 +45,7 @@ class MerakiSource:
         self.now, self.timeout = now, timeout
         self.base = cfg.meraki_base_url
         self._org: Optional[str] = cfg.meraki_org_id or None
+        self._network_names: Optional[dict] = None
 
     # --- talking to the API ------------------------------------------------------------
     def _get_page(self, url: str, params: Optional[dict]):
@@ -107,6 +108,14 @@ class MerakiSource:
             self._org = str(orgs[0]["id"])
         return self._org
 
+    def _names(self, org: str) -> dict:
+        """Network id to name. The availabilities reply carries only the id. Read once; names rarely change."""
+        if self._network_names is None:
+            self._network_names = {_text(n.get("id")): _text(n.get("name"))
+                                   for n in self._get(f"/organizations/{org}/networks", {"perPage": PER_PAGE})
+                                   if isinstance(n, dict) and n.get("id")}
+        return self._network_names
+
     # --- one snapshot ------------------------------------------------------------------
     def fetch(self, position: Optional[int]) -> FetchResult:
         result = FetchResult()
@@ -114,6 +123,7 @@ class MerakiSource:
         poll = now_ms // 1000 * 1000
         org = self._org_id()
 
+        names = self._names(org)
         aps: dict = {}
         networks: dict = {}
         for item in self._get(f"/organizations/{org}/devices/availabilities",
@@ -125,7 +135,8 @@ class MerakiSource:
             net = item.get("network") if isinstance(item.get("network"), dict) else {}
             aps[serial] = {"name": _text(item.get("name")) or serial, "mac": _text(item.get("mac")),
                            "status": _text(item.get("status")).lower() or "unknown",
-                           "network": _text(net.get("name")), "network_id": _text(net.get("id")), "clients": 0}
+                           "network": _text(net.get("name")) or names.get(_text(net.get("id")), ""),
+                           "network_id": _text(net.get("id")), "clients": 0}
             if aps[serial]["network_id"]:
                 networks[aps[serial]["network_id"]] = True
 

@@ -19,6 +19,7 @@ def make(**extra):
 
 def serve(rsps, aps, clients_by_net, org="4242"):
     rsps.get(f"{BASE}/organizations", json=[{"id": org, "name": "Home"}])
+    rsps.get(f"{BASE}/organizations/{org}/networks", json=[{"id": "N_100", "name": "Home Wi-Fi"}])
     rsps.get(f"{BASE}/organizations/{org}/devices/availabilities", json=aps)
     for net, rows in clients_by_net.items():
         rsps.get(f"{BASE}/networks/{net}/clients", json=rows)
@@ -98,9 +99,19 @@ def test_the_single_organisation_is_found_and_several_need_an_id():
 
 @responses.activate
 def test_a_configured_org_id_skips_the_organisation_lookup():
+    responses.get(f"{BASE}/organizations/777/networks", json=[])
     responses.get(f"{BASE}/organizations/777/devices/availabilities", json=[])
     make(MERAKI_ORG_ID="777").fetch(None)
-    assert [c.request.url.split("?")[0] for c in responses.calls] == [f"{BASE}/organizations/777/devices/availabilities"]
+    assert f"{BASE}/organizations" not in [c.request.url for c in responses.calls]
+
+
+@responses.activate
+def test_the_network_name_comes_from_the_networks_list_and_is_read_only_once():
+    serve(responses, [{**meraki_ap(), "network": {"id": "N_100"}}], {"N_100": []})        # the real reply has only the id
+    src = make()
+    assert [e.record["network"] for e in src.fetch(None).entries if e.record["feed"] == "ap"] == ["Home Wi-Fi"]
+    src.fetch(None)
+    assert [c.request.url.split("?")[0] for c in responses.calls].count(f"{BASE}/organizations/4242/networks") == 1
 
 
 @responses.activate
@@ -125,6 +136,7 @@ def test_a_redirect_to_the_organisations_shard_keeps_the_key_and_the_query():
     shard = "https://n42.meraki.test/api/v1"
     responses.get(f"{BASE}/organizations", status=302, headers={"Location": f"{shard}/organizations"})
     responses.get(f"{shard}/organizations", json=[{"id": "4242"}])
+    responses.get(f"{BASE}/organizations/4242/networks", json=[])
     responses.get(f"{BASE}/organizations/4242/devices/availabilities", status=302,
                   headers={"Location": f"{shard}/organizations/4242/devices/availabilities"})
     responses.get(f"{shard}/organizations/4242/devices/availabilities", json=[meraki_ap()])
@@ -164,6 +176,7 @@ def test_a_redirect_loop_stops():
 def test_pages_are_followed_through_the_link_header():
     rsps = responses
     rsps.get(f"{BASE}/organizations", json=[{"id": "4242"}])
+    rsps.get(f"{BASE}/organizations/4242/networks", json=[])
     rsps.get(f"{BASE}/organizations/4242/devices/availabilities", json=[meraki_ap()])
     rsps.get(f"{BASE}/networks/N_100/clients", json=[meraki_client("AA:BB:CC:00:00:01")],
              headers={"Link": f'<{BASE}/networks/N_100/clients?startingAfter=k01>; rel=next'},
