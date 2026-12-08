@@ -12,6 +12,7 @@ from .adguard import AdGuardSource
 from .caddy import CaddySource
 from .cloudflare import CloudflareSource
 from .config import ConfigError, from_env
+from .meraki import MerakiSource
 from .metrics import Metrics, serve
 from .runner import Runner
 from .sink import VLogsSink
@@ -30,6 +31,8 @@ def build_sources(cfg) -> list:
         sources.append(CloudflareSource(cfg))
     if cfg.caddy_access_log:
         sources.append(CaddySource(cfg))
+    if cfg.meraki_api_key:
+        sources.append(MerakiSource(cfg))
     return sources
 
 
@@ -45,7 +48,7 @@ def main() -> int:
 
     sources = build_sources(cfg)
     if not sources:
-        print("configuration error: nothing to do; set ADGUARD_INSTANCES, UNIFI_URL, CLOUDFLARE_ANALYTICS and/or CADDY_ACCESS_LOG", file=sys.stderr)
+        print("configuration error: nothing to do; set ADGUARD_INSTANCES, UNIFI_URL, CLOUDFLARE_ANALYTICS, CADDY_ACCESS_LOG and/or MERAKI_API_KEY", file=sys.stderr)
         return 2
 
     metrics = Metrics()
@@ -55,11 +58,14 @@ def main() -> int:
         signal.signal(sig, lambda *_: stop.set())
 
     runners = []
+    intervals = []
     for src in sources:
         path = os.path.join(cfg.state_dir, f"{src.source}_{src.instance}.json")
-        runners.append(Runner(src, State(path), sink, metrics, cfg.poll_interval, stop))
+        interval = getattr(src, "interval", cfg.poll_interval)          # a source may poll less often than the rest
+        intervals.append(interval)
+        runners.append(Runner(src, State(path), sink, metrics, interval, stop))
     if cfg.metrics_port:
-        serve(metrics, cfg.metrics_port, max_age=cfg.poll_interval * 3 + 60)
+        serve(metrics, cfg.metrics_port, max_age=max(intervals) * 3 + 60)
 
     log.info("netlog-collector %s starting: %s", __version__,
              ", ".join(f"{s.source}/{s.instance}" for s in sources))

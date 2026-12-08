@@ -51,6 +51,10 @@ Set `CADDY_ACCESS_LOG` (path of Caddy's JSON access log, on a volume shared read
 to record who reaches the names served by a Caddy proxy, in one-minute groups. The request path, query and
 headers are never read. See [docs/design.md](docs/design.md) section 3.5 for the matching Caddy `log` block.
 
+Set `MERAKI_API_KEY` (a dashboard API key from a read-only user; Meraki keys carry their user's rights) to record which
+Wi-Fi clients are on which Meraki access point and whether each AP is up, every five minutes. It also publishes
+clients-per-AP, clients-per-SSID and AP-up gauges on `/metrics`. See [docs/design.md](docs/design.md) section 3.6.
+
 All settings are environment variables; see the table in
 [docs/design.md](docs/design.md#configuration). Keep credentials out of
 version control (for example as stack variables in your orchestrator).

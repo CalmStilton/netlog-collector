@@ -141,3 +141,31 @@ def test_main_exits_2_on_bad_config_and_when_nothing_is_enabled(monkeypatch, cap
     assert entry.main() == 2 and "whole number" in capsys.readouterr().err
     monkeypatch.setattr("os.environ", {})
     assert entry.main() == 2 and "nothing to do" in capsys.readouterr().err
+
+
+def test_gauges_replace_the_previous_set_so_a_vanished_device_disappears(tmp_path):
+    first = FetchResult(gauges=[("netlog_x_clients", {"ap": "A"}, 3), ("netlog_x_clients", {"ap": "B"}, 1)])
+    second = FetchResult(gauges=[("netlog_x_clients", {"ap": "A"}, 4)])
+    src = FakeSource([first, second])
+    r = runner(tmp_path, src, FakeSink())
+    r.poll_once()
+    text = r.metrics.render()
+    assert 'netlog_x_clients{ap="A"} 3' in text and 'netlog_x_clients{ap="B"} 1' in text
+    assert "# TYPE netlog_x_clients gauge" in text
+    r.poll_once()
+    text = r.metrics.render()
+    assert 'netlog_x_clients{ap="A"} 4' in text and 'ap="B"' not in text
+
+
+def test_a_source_that_sets_no_gauges_leaves_the_last_ones_alone(tmp_path):
+    src = FakeSource([FetchResult(gauges=[("netlog_x_clients", {"ap": "A"}, 3)]), FetchResult()])
+    r = runner(tmp_path, src, FakeSink())
+    r.poll_once()
+    r.poll_once()
+    assert 'netlog_x_clients{ap="A"} 3' in r.metrics.render()
+
+
+def test_meraki_is_built_only_when_a_key_is_set():
+    from netlog_collector.config import from_env
+    assert [s.source for s in entry.build_sources(from_env({"MERAKI_API_KEY": "k"}))] == ["meraki"]
+    assert entry.build_sources(from_env({})) == []

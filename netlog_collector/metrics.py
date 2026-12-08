@@ -21,6 +21,7 @@ class Metrics:
         self._counters: Dict[Tuple[str, Labels], float] = {}
         self._last_ok: Dict[Tuple[str, str], float] = {}
         self._sources: set = set()
+        self._gauges: Dict[Tuple[str, str], list] = {}
 
     def register(self, source: str, instance: str) -> None:
         with self._lock:
@@ -30,6 +31,11 @@ class Metrics:
         key = (name, tuple(sorted(labels.items())))
         with self._lock:
             self._counters[key] = self._counters.get(key, 0) + amount
+
+    def replace_gauges(self, source: str, instance: str, gauges: list) -> None:
+        """Replace everything a source last published: gauges is a list of (name, labels, value)."""
+        with self._lock:
+            self._gauges[(source, instance)] = [(n, tuple(sorted(l.items())), float(v)) for n, l, v in gauges]
 
     def success(self, source: str, instance: str) -> None:
         with self._lock:
@@ -57,6 +63,15 @@ class Metrics:
             lines.append("# TYPE netlog_last_success_timestamp_seconds gauge")
             for (s, i), ts in sorted(self._last_ok.items()):
                 lines.append(f'netlog_last_success_timestamp_seconds{{source="{_esc(s)}",instance="{_esc(i)}"}} {ts:.0f}')
+            by_name: Dict[str, list] = {}
+            for rows in self._gauges.values():
+                for n, labels, value in rows:
+                    by_name.setdefault(n, []).append((labels, value))
+            for name in sorted(by_name):
+                lines.append(f"# TYPE {name} gauge")
+                for labels, value in sorted(by_name[name]):
+                    lab = ",".join(f'{k}="{_esc(v)}"' for k, v in labels)
+                    lines.append(f"{name}{{{lab}}} {value:g}")
             lines.append("# TYPE netlog_up gauge")
             lines.append("netlog_up 1")
             return "\n".join(lines) + "\n"

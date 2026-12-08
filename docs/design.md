@@ -142,6 +142,36 @@ collector mounts read-only; the collector also reads the rolled, uncompressed ba
 - A missing log file is a source error (usually a volume that is not mounted), so the "source stalled" alert fires.
   Lines that are not JSON or lack a field are counted in `netlog_dropped_total` (`malformed`, `incomplete`).
 
+### 3.6 Cisco Meraki dashboard (optional, `MERAKI_API_KEY`)
+
+Which Wi-Fi clients are on which Meraki access point, and whether each AP is up. Useful when another system (for
+example a UniFi gateway) only sees the APs as wired uplinks and so cannot tell Wi-Fi clients from wired ones.
+
+- `GET` only, with `Authorization: Bearer <key>`: `/organizations` (only when `MERAKI_ORG_ID` is not set; the key must
+  see exactly one organisation), `/organizations/{id}/devices/availabilities?productTypes[]=wireless` (the APs and
+  their status: `online`, `alerting`, `offline` or `dormant`), then for each network that has an AP
+  `/networks/{id}/clients?statuses[]=Online&timespan=<twice the poll interval, at least 300>`. Lists are read through
+  the `Link: rel=next` header, at most 20 pages of 1000.
+- **Redirects.** The API answers `api.<domain>` with a redirect to the shard that holds the organisation, and
+  `requests` drops the `Authorization` header when a redirect changes host. The source therefore follows redirects
+  itself (at most 3), carries the query along, and only follows one that stays `https` on the same registrable domain
+  as `MERAKI_BASE_URL`; anything else is a source error and the key is not sent.
+- **Snapshots.** Each poll writes one `feed=ap` record per AP (`ap_name`, `ap_serial`, `ap_mac`, `ap_status`,
+  `ap_up` yes/no, `network`, `clients`) and one `feed=client` record per client that is online on Wi-Fi
+  (`client_mac`, `client_ip`, `client`, `ssid`, `vlan`, `ap_name`, `ap_serial`, `os`, `manufacturer`, `sent_kb`,
+  `recv_kb`). Wired clients, offline clients and clients without an SSID are left out. Record ids include the poll
+  time, so a later poll is never treated as a duplicate; the state position is only the time of the last poll.
+- **Gauges** on `/metrics`, replaced on every poll so an AP that disappears disappears from the output:
+  `netlog_meraki_ap_clients{ap_name,ap_serial}`, `netlog_meraki_ap_up{ap_name,ap_serial}` (1 for online or
+  alerting, 0 for offline or dormant) and `netlog_meraki_ssid_clients{ssid}`.
+- Polls every `MERAKI_POLL_INTERVAL` seconds (default 300) instead of `POLL_INTERVAL`: a snapshot every minute adds
+  nothing here. The health check allows three of the slowest source's intervals.
+- Rows that are not objects, or lack a serial or MAC address, are counted in `netlog_dropped_total`
+  (`malformed_device`, `malformed_client`). A reply that is not a list is a source error saying the shape changed.
+  HTTP 401, 403 and 429 each give a specific message; none of them ever contains the key.
+- The key inherits the permissions of the dashboard user that created it, and Meraki has no read-only key type. Create
+  it from a separate user with read-only organisation access.
+
 ## 4. Output records
 
 Every record is one JSON object per line with at least:
@@ -222,6 +252,10 @@ window.
 | `CLOUDFLARE_BACKFILL_HOURS` | `24` | first-run window |
 | `CADDY_ACCESS_LOG` | none | path of Caddy's JSON access log; setting it turns the source on; see 3.5 |
 | `CADDY_DOMAIN` | none | the proxy's domain (for example `lan.example.com`); required when the log is set |
+| `MERAKI_API_KEY` | none | dashboard API key of a read-only user; setting it turns the Meraki source on; secret; see 3.6 |
+| `MERAKI_ORG_ID` | none | the organisation's number; needed only if the key sees more than one organisation |
+| `MERAKI_BASE_URL` | `https://api.meraki.com/api/v1` | must be `https`; the key is only ever sent to this domain |
+| `MERAKI_POLL_INTERVAL` | `300` | seconds between Meraki polls (at least 60) |
 
 A source is enabled only when its URL variable is set. Missing credentials for
 an enabled source is a start-up error with a clear message. Credentials are read
@@ -235,7 +269,7 @@ An HTTP listener on `METRICS_PORT`:
   `netlog_records_sent_total{source,instance}`,
   `netlog_poll_errors_total{source,instance}`,
   `netlog_last_success_timestamp_seconds{source,instance}`,
-  `netlog_dropped_total{source,instance,reason}`.
+  `netlog_dropped_total{source,instance,reason}`, and the Meraki gauges in 3.6 when that source is on.
 - `GET /healthz`: 200 when every enabled source succeeded within three poll
   intervals, otherwise 503.
 
@@ -252,8 +286,8 @@ An HTTP listener on `METRICS_PORT`:
 ## 10. Security
 
 - Runs as a non-root user; no shell, no extra packages beyond `requests`.
-- Only ever issues `GET` to AdGuard and `POST` search requests to UniFi's
-  read-only log API; no configuration changes.
+- Only ever issues `GET` to AdGuard, Cloudflare and Meraki and `POST` search requests to UniFi's
+  read-only log API; no configuration changes. The Meraki key is sent only to the configured domain (3.6).
 - Use a dedicated, read-only account for each system.
 - The state directory contains event ids only, not credentials.
 

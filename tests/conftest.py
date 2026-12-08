@@ -122,3 +122,18 @@ def cf_group(bucket="2026-12-05T04:00:00Z", host="app.example.test", ip="203.0.1
 
 def cf_reply(groups):
     return {"data": {"viewer": {"zones": [{"httpRequestsAdaptiveGroups": groups}]}}, "errors": None}
+
+
+def meraki_ap(serial="Q2AA-0001-AAAA", name="Hall AP", status="online", net_id="N_100", net_name="Home Wi-Fi"):
+    """One organisations/devices/availabilities row (invented serials and names)."""
+    return {"serial": serial, "name": name, "mac": "00:11:22:33:44:55", "status": status, "productType": "wireless",
+            "network": {"id": net_id, "name": net_name}, "tags": []}
+
+
+def meraki_client(mac="AA:BB:CC:00:00:01", name="Pixel phone", ssid="Family", ap_serial="Q2AA-0001-AAAA",
+                  ap_name="Hall AP", status="Online", connection="Wireless", ip="10.0.0.21", vlan=10, sent=12, recv=340):
+    """One networks/clients row for a client on Wi-Fi (invented)."""
+    return {"id": "k" + mac[-2:], "mac": mac, "description": name, "ip": ip, "ssid": ssid, "vlan": str(vlan),
+            "status": status, "recentDeviceSerial": ap_serial, "recentDeviceName": ap_name,
+            "recentDeviceConnection": connection, "manufacturer": "Acme", "os": "Android",
+            "usage": {"sent": sent, "recv": recv}}

@@ -47,6 +47,10 @@ class Config:
     cloudflare_backfill_hours: int = 24
     caddy_access_log: str = ""
     caddy_domain: str = ""
+    meraki_api_key: str = field(default="", repr=False)
+    meraki_org_id: str = ""
+    meraki_base_url: str = "https://api.meraki.com/api/v1"
+    meraki_poll_interval: int = 300
 
     def redact_map(self) -> dict:
         return {key: set(params) for key, params in self.unifi_redact}
@@ -155,6 +159,15 @@ def from_env(env: Mapping | None = None) -> Config:
         if not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", caddy_domain):
             raise ConfigError(f"CADDY_DOMAIN {caddy_domain!r} must be a domain name such as lan.example.com")
 
+    meraki_key = env.get("MERAKI_API_KEY", "").strip()
+    meraki_org = env.get("MERAKI_ORG_ID", "").strip()
+    meraki_base = env.get("MERAKI_BASE_URL", "https://api.meraki.com/api/v1").strip().rstrip("/")
+    if meraki_key:
+        if meraki_org and not meraki_org.isdigit():
+            raise ConfigError("MERAKI_ORG_ID must be the organisation's number (digits only)")
+        if not meraki_base.startswith("https://"):
+            raise ConfigError("MERAKI_BASE_URL must start with https:// (the API key is sent to it)")
+
     return Config(
         vlogs_url=env.get("VLOGS_URL", "http://victorialogs:9428").strip().rstrip("/"),
         poll_interval=_int(env, "POLL_INTERVAL", 60, 5),
@@ -181,4 +194,8 @@ def from_env(env: Mapping | None = None) -> Config:
         cloudflare_backfill_hours=_int(env, "CLOUDFLARE_BACKFILL_HOURS", 24, 1),
         caddy_access_log=caddy_log,
         caddy_domain=caddy_domain,
+        meraki_api_key=meraki_key,
+        meraki_org_id=meraki_org,
+        meraki_base_url=meraki_base,
+        meraki_poll_interval=_int(env, "MERAKI_POLL_INTERVAL", 300, 60),
     )

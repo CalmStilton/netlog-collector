@@ -28,6 +28,8 @@ class Runner(threading.Thread):
     def poll_once(self) -> int:
         """Fetch, dedup, send, then save. Returns the number of records sent."""
         result = self.source.fetch(self.state.position)
+        if result.gauges is not None:
+            self.metrics.replace_gauges(self.source.source, self.source.instance, result.gauges)
         for reason, count in result.drops.items():
             self.metrics.inc("netlog_dropped_total", {**self.labels, "reason": reason}, count)
         fresh = [e for e in result.entries if not self.state.has_seen(e.id)]
