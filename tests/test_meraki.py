@@ -5,7 +5,7 @@ from netlog_collector.config import ConfigError, from_env
 from netlog_collector.entry import SourceError
 from netlog_collector.meraki import MerakiSource
 from netlog_collector.metrics import Metrics
-from tests.conftest import meraki_ap, meraki_client
+from tests.conftest import meraki_ap, meraki_client, meraki_signal
 
 NOW = 1_767_100_000.0
 BASE = "https://api.meraki.test/api/v1"
@@ -17,9 +17,10 @@ def make(**extra):
     return MerakiSource(from_env(env), now=lambda: NOW)
 
 
-def serve(rsps, aps, clients_by_net, org="4242"):
+def serve(rsps, aps, clients_by_net, org="4242", signal=()):
     rsps.get(f"{BASE}/organizations", json=[{"id": org, "name": "Home"}])
     rsps.get(f"{BASE}/organizations/{org}/networks", json=[{"id": "N_100", "name": "Home Wi-Fi"}])
+    rsps.get(f"{BASE}/organizations/{org}/wireless/devices/signalQuality/byClient", json=list(signal))
     rsps.get(f"{BASE}/organizations/{org}/devices/availabilities", json=aps)
     for net, rows in clients_by_net.items():
         rsps.get(f"{BASE}/networks/{net}/clients", json=rows)
@@ -100,6 +101,7 @@ def test_the_single_organisation_is_found_and_several_need_an_id():
 @responses.activate
 def test_a_configured_org_id_skips_the_organisation_lookup():
     responses.get(f"{BASE}/organizations/777/networks", json=[])
+    responses.get(f"{BASE}/organizations/777/wireless/devices/signalQuality/byClient", json=[])
     responses.get(f"{BASE}/organizations/777/devices/availabilities", json=[])
     make(MERAKI_ORG_ID="777").fetch(None)
     assert f"{BASE}/organizations" not in [c.request.url for c in responses.calls]
@@ -137,6 +139,7 @@ def test_a_redirect_to_the_organisations_shard_keeps_the_key_and_the_query():
     responses.get(f"{BASE}/organizations", status=302, headers={"Location": f"{shard}/organizations"})
     responses.get(f"{shard}/organizations", json=[{"id": "4242"}])
     responses.get(f"{BASE}/organizations/4242/networks", json=[])
+    responses.get(f"{BASE}/organizations/4242/wireless/devices/signalQuality/byClient", json=[])
     responses.get(f"{BASE}/organizations/4242/devices/availabilities", status=302,
                   headers={"Location": f"{shard}/organizations/4242/devices/availabilities"})
     responses.get(f"{shard}/organizations/4242/devices/availabilities", json=[meraki_ap()])
@@ -177,6 +180,7 @@ def test_pages_are_followed_through_the_link_header():
     rsps = responses
     rsps.get(f"{BASE}/organizations", json=[{"id": "4242"}])
     rsps.get(f"{BASE}/organizations/4242/networks", json=[])
+    rsps.get(f"{BASE}/organizations/4242/wireless/devices/signalQuality/byClient", json=[])
     rsps.get(f"{BASE}/organizations/4242/devices/availabilities", json=[meraki_ap()])
     rsps.get(f"{BASE}/networks/N_100/clients", json=[meraki_client("AA:BB:CC:00:00:01")],
              headers={"Link": f'<{BASE}/networks/N_100/clients?startingAfter=k01>; rel=next'},
@@ -241,3 +245,74 @@ def test_bad_meraki_settings_are_start_up_errors(extra):
 
 def test_the_source_polls_at_its_own_slower_interval():
     assert MerakiSource(from_env({"MERAKI_API_KEY": KEY, "MERAKI_POLL_INTERVAL": "600"})).interval == 600
+
+
+# --- signal quality -----------------------------------------------------------------------------------------------
+@responses.activate
+def test_signal_is_joined_to_clients_by_mac_and_averaged_per_ap():
+    serve(responses, [meraki_ap(), meraki_ap("Q2BB-0002-BBBB", "Lounge AP")],
+          {"N_100": [meraki_client("AA:BB:CC:00:00:01"), meraki_client("AA:BB:CC:00:00:02"),
+                     meraki_client("AA:BB:CC:00:00:03", ap_serial="Q2BB-0002-BBBB", ap_name="Lounge AP")]},
+          signal=[meraki_signal("aa:bb:cc:00:00:01", -50, 40),            # the lookup is case-insensitive
+                  meraki_signal("AA:BB:CC:00:00:02", -70, 20),
+                  meraki_signal("AA:BB:CC:00:00:03", -80, 10)])
+    res = make().fetch(None)
+    clients = {e.record["client_mac"][-2:]: e.record for e in res.entries if e.record["feed"] == "client"}
+    assert (clients["01"]["rssi"], clients["01"]["snr"]) == (-50, 40)
+    aps = {e.record["ap_name"]: e.record for e in res.entries if e.record["feed"] == "ap"}
+    assert (aps["Hall AP"]["snr_avg"], aps["Hall AP"]["rssi_avg"]) == (30.0, -60.0)
+    assert aps["Lounge AP"]["snr_avg"] == 10.0
+    g = {(n, l["ap_name"]): v for n, l, v in res.gauges if n in ("netlog_meraki_ap_snr_db", "netlog_meraki_ap_rssi_dbm")}
+    assert g[("netlog_meraki_ap_snr_db", "Hall AP")] == 30 and g[("netlog_meraki_ap_rssi_dbm", "Lounge AP")] == -80
+    assert res.drops == {}
+
+
+@responses.activate
+def test_a_client_without_a_reading_has_no_signal_fields_and_is_not_counted_as_malformed():
+    serve(responses, [meraki_ap()], {"N_100": [meraki_client("AA:BB:CC:00:00:01"), meraki_client("AA:BB:CC:00:00:02")]},
+          signal=[meraki_signal("AA:BB:CC:00:00:01", -60, 30),
+                  {"client": {"mac": "AA:BB:CC:00:00:02"}, "rssi": None, "snr": None}])
+    res = make().fetch(None)
+    two = [e.record for e in res.entries if e.record["feed"] == "client" and e.record["client_mac"].endswith("02")][0]
+    assert "snr" not in two and "rssi" not in two
+    assert res.drops == {}
+    ap = [e.record for e in res.entries if e.record["feed"] == "ap"][0]
+    assert ap["snr_avg"] == 30.0                       # averaged over the one reading, not diluted by the empty one
+
+
+@responses.activate
+def test_an_ap_whose_clients_have_no_readings_has_no_signal_gauge():
+    serve(responses, [meraki_ap()], {"N_100": [meraki_client()]})
+    res = make().fetch(None)
+    assert not [g for g in res.gauges if g[0] in ("netlog_meraki_ap_snr_db", "netlog_meraki_ap_rssi_dbm")]
+    assert "snr_avg" not in [e.record for e in res.entries if e.record["feed"] == "ap"][0]
+
+
+@responses.activate
+def test_wrongly_typed_readings_are_dropped_and_counted():
+    serve(responses, [meraki_ap()], {"N_100": [meraki_client()]},
+          signal=[meraki_signal("AA:BB:CC:00:00:01", "loud", 30), {"client": {}, "rssi": -60, "snr": 30}, "junk",
+                  meraki_signal("AA:BB:CC:00:00:09", True, 30)])
+    res = make().fetch(None)
+    assert res.drops == {"malformed_signal": 4}
+
+
+@responses.activate
+def test_the_beta_signal_endpoint_failing_does_not_fail_the_poll():
+    responses.get(f"{BASE}/organizations", json=[{"id": "4242"}])
+    responses.get(f"{BASE}/organizations/4242/networks", json=[])
+    responses.get(f"{BASE}/organizations/4242/devices/availabilities", json=[meraki_ap()])
+    responses.get(f"{BASE}/networks/N_100/clients", json=[meraki_client()])
+    responses.get(f"{BASE}/organizations/4242/wireless/devices/signalQuality/byClient", status=404, json={"errors": ["x"]})
+    res = make().fetch(None)
+    assert res.drops == {"signal_unavailable": 1}
+    assert len([e for e in res.entries if e.record["feed"] == "client"]) == 1
+    assert "snr" not in [e.record for e in res.entries if e.record["feed"] == "client"][0]
+
+
+@responses.activate
+def test_the_signal_request_averages_over_twice_the_poll_interval_with_a_floor_of_ten_minutes():
+    serve(responses, [meraki_ap()], {"N_100": []})
+    make().fetch(None)
+    call = [c.request.url for c in responses.calls if "signalQuality" in c.request.url][0]
+    assert "timespan=600" in call and "perPage=1000" in call

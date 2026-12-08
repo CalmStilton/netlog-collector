@@ -130,6 +130,12 @@ def meraki_ap(serial="Q2AA-0001-AAAA", name="Hall AP", status="online", net_id="
             "network": {"id": net_id, "name": net_name}, "tags": []}
 
 
+def meraki_signal(mac="AA:BB:CC:00:00:01", rssi=-60, snr=35, net_id="N_100"):
+    """One wireless/devices/signalQuality/byClient row (invented)."""
+    return {"client": {"id": "k" + mac[-2:], "mac": mac}, "network": {"id": net_id, "name": "Home Wi-Fi"},
+            "rssi": rssi, "snr": snr}
+
+
 def meraki_client(mac="AA:BB:CC:00:00:01", name="Pixel phone", ssid="Family", ap_serial="Q2AA-0001-AAAA",
                   ap_name="Hall AP", status="Online", connection="Wireless", ip="10.0.0.21", vlan=10, sent=12, recv=340):
     """One networks/clients row for a client on Wi-Fi (invented)."""

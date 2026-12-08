@@ -159,11 +159,19 @@ example a UniFi gateway) only sees the APs as wired uplinks and so cannot tell W
 - **Snapshots.** Each poll writes one `feed=ap` record per AP (`ap_name`, `ap_serial`, `ap_mac`, `ap_status`,
   `ap_up` yes/no, `network`, `clients`) and one `feed=client` record per client that is online on Wi-Fi
   (`client_mac`, `client_ip`, `client`, `ssid`, `vlan`, `ap_name`, `ap_serial`, `os`, `manufacturer`, `sent_kb`,
-  `recv_kb`). Wired clients, offline clients and clients without an SSID are left out. Record ids include the poll
+  `recv_kb`, and `rssi` in dBm and `snr` in dB when Meraki has a reading). Wired clients, offline clients and clients without an SSID are left out. Record ids include the poll
   time, so a later poll is never treated as a duplicate; the state position is only the time of the last poll.
+- **Signal.** One more call per poll, `/organizations/{id}/wireless/devices/signalQuality/byClient?timespan=<twice the
+  poll interval, at least 600>`, returns each client's average RSSI (dBm) and SNR (dB) but not its AP, so the source
+  joins it to the client list by MAC address (case-insensitive). The `ap` record gains `snr_avg` and `rssi_avg`, the
+  averages over that AP's clients that have a reading. This endpoint is marked beta: if it fails, the poll still
+  succeeds without signal and counts `signal_unavailable` in `netlog_dropped_total`. A client with no reading yet is
+  skipped quietly; a reading of the wrong type is counted as `malformed_signal`. SNR is the figure to compare with
+  UniFi's per-client `rssi` (UnPoller's `unpoller_client_rssi_db`), which is also signal above the noise floor.
 - **Gauges** on `/metrics`, replaced on every poll so an AP that disappears disappears from the output:
   `netlog_meraki_ap_clients{ap_name,ap_serial}`, `netlog_meraki_ap_up{ap_name,ap_serial}` (1 for online or
-  alerting, 0 for offline or dormant) and `netlog_meraki_ssid_clients{ssid}`.
+  alerting, 0 for offline or dormant), `netlog_meraki_ssid_clients{ssid}`, and, for APs with readings,
+  `netlog_meraki_ap_snr_db{ap_name,ap_serial}` and `netlog_meraki_ap_rssi_dbm{ap_name,ap_serial}`.
 - Polls every `MERAKI_POLL_INTERVAL` seconds (default 300) instead of `POLL_INTERVAL`: a snapshot every minute adds
   nothing here. The health check allows three of the slowest source's intervals.
 - Rows that are not objects, or lack a serial or MAC address, are counted in `netlog_dropped_total`

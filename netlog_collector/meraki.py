@@ -150,7 +150,16 @@ class MerakiSource:
                 if rec:
                     clients.append(rec)
                     ssids[rec["ssid"]] = ssids.get(rec["ssid"], 0) + 1
+        signal = self._signal(org, result)
+        snr_by_ap: dict = {}
+        rssi_by_ap: dict = {}
         for rec in clients:
+            reading = signal.get(rec["client_mac"])
+            if reading:
+                rec.update(reading)
+                if rec["ap_serial"] in aps:
+                    snr_by_ap.setdefault(rec["ap_serial"], []).append(reading["snr"])
+                    rssi_by_ap.setdefault(rec["ap_serial"], []).append(reading["rssi"])
             ap = aps.get(rec["ap_serial"])
             if ap:
                 ap["clients"] += 1
@@ -162,7 +171,10 @@ class MerakiSource:
                 record={"_time": iso_from_ms(poll), "_msg": f"{ap['name']}: {ap['status']}, {ap['clients']} Wi-Fi clients",
                         "source": self.source, "instance": self.instance, "feed": "ap", "ap_name": ap["name"],
                         "ap_serial": serial, "ap_mac": ap["mac"], "ap_status": ap["status"],
-                        "ap_up": "yes" if up else "no", "network": ap["network"], "clients": ap["clients"]}))
+                        "ap_up": "yes" if up else "no", "network": ap["network"], "clients": ap["clients"],
+                        **({"snr_avg": round(sum(snr_by_ap[serial]) / len(snr_by_ap[serial]), 1),
+                            "rssi_avg": round(sum(rssi_by_ap[serial]) / len(rssi_by_ap[serial]), 1)}
+                           if serial in snr_by_ap else {})}))
         for rec in clients:
             result.entries.append(Entry(id=f"{poll}|client|{rec['client_mac']}|{rec['ap_serial']}", ts_ms=poll,
                                         record={"_time": iso_from_ms(poll), "source": self.source,
@@ -172,9 +184,40 @@ class MerakiSource:
             [("netlog_meraki_ap_clients", {"ap_name": a["name"], "ap_serial": s}, a["clients"]) for s, a in aps.items()]
             + [("netlog_meraki_ap_up", {"ap_name": a["name"], "ap_serial": s}, 1 if a["status"] in UP_STATUSES else 0)
                for s, a in aps.items()]
-            + [("netlog_meraki_ssid_clients", {"ssid": name}, count) for name, count in ssids.items()])
+            + [("netlog_meraki_ssid_clients", {"ssid": name}, count) for name, count in ssids.items()]
+            + [("netlog_meraki_ap_snr_db", {"ap_name": aps[s]["name"], "ap_serial": s}, sum(v) / len(v))
+               for s, v in snr_by_ap.items()]
+            + [("netlog_meraki_ap_rssi_dbm", {"ap_name": aps[s]["name"], "ap_serial": s}, sum(v) / len(v))
+               for s, v in rssi_by_ap.items()])
         result.seen_ts(poll)
         return result
+
+    def _signal(self, org: str, result: FetchResult) -> dict:
+        """Average signal per client (lower-case MAC -> {"rssi": dBm, "snr": dB}) from the organisation-wide signal
+        quality list. It is a beta endpoint, so a failure here is counted and skipped: the poll still succeeds without
+        signal readings."""
+        try:
+            rows = self._get(f"/organizations/{org}/wireless/devices/signalQuality/byClient",
+                             {"timespan": max(self.interval * 2, 600), "perPage": PER_PAGE})
+        except SourceError as exc:
+            log.warning("meraki: signal quality unavailable this poll (%s)", exc)
+            result.drop("signal_unavailable")
+            return {}
+        out: dict = {}
+        for row in rows:
+            client = row.get("client") if isinstance(row, dict) and isinstance(row.get("client"), dict) else {}
+            mac = _text(client.get("mac")).lower()
+            rssi, snr = (row.get("rssi"), row.get("snr")) if isinstance(row, dict) else (None, None)
+            if rssi is None or snr is None:
+                if not mac:
+                    result.drop("malformed_signal")
+                continue                              # a client with no reading yet: nothing to average
+            if not mac or isinstance(rssi, bool) or isinstance(snr, bool) \
+                    or not isinstance(rssi, (int, float)) or not isinstance(snr, (int, float)):
+                result.drop("malformed_signal")
+                continue
+            out[mac] = {"rssi": rssi, "snr": snr}
+        return out
 
     @staticmethod
     def _client(item, aps: dict, poll: int, result: FetchResult) -> Optional[dict]:
